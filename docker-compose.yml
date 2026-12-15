@@ -1,0 +1,22 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      # Local development only. Do not reuse this password anywhere else.
+      POSTGRES_USER: crater
+      POSTGRES_PASSWORD: crater
+      POSTGRES_DB: crater
+    ports:
+      # host:container. 5433 avoids a Postgres already running on the Mac;
+      # 127.0.0.1 keeps the database unreachable from the network.
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crater -d crater"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  pgdata:
