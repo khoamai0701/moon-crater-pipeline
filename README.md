@@ -2,11 +2,15 @@
 
 Detects craters in images of the Moon from NASA's Lunar Reconnaissance Orbiter, and measures how accurate the detections are. The goal is a fault-tolerant pipeline that processes many image tiles through a job queue.
 
+![A lunar tile with detected craters outlined in red and labeled craters in green](docs/example_tile.png)
+
+One test tile (`lay_test_0000`): 68 detections in red, 88 labeled craters in green. Image: LRO WAC mosaic, NASA/GSFC/Arizona State University.
+
 ## Status
 
 - **Done:** detection, matching against labeled craters, evaluation on the test set
-- **In progress:** a Postgres job queue (the database and table exist; no workers yet)
-- **Planned:** workers, crash recovery, batching and backpressure, AWS deployment
+- **Done:** a Postgres job queue with an enqueue script and workers that can run side by side
+- **Planned:** crash recovery, batching and backpressure, AWS deployment
 
 ## Results
 
@@ -38,7 +42,7 @@ The scripts download the model and data they need on first run.
 .venv/bin/python -m pytest tests            # tests
 ```
 
-## Job queue database
+## Job queue
 
 With Docker running:
 
@@ -47,8 +51,18 @@ docker compose up -d --wait
 docker compose exec -T db psql -U crater -d crater -v ON_ERROR_STOP=1 < db/schema.sql
 ```
 
+Then queue the test tiles and process them:
+
+```sh
+.venv/bin/python scripts/enqueue.py                   # add one job per test tile; safe to run again
+.venv/bin/python scripts/worker.py                    # process pending tiles until none are left
+.venv/bin/python scripts/show_tile.py lay_test_0000   # draw a finished tile and open it (macOS)
+```
+
+To process tiles in parallel, run `worker.py` in more than one terminal. Each worker claims a tile with `FOR UPDATE SKIP LOCKED`, so two workers don't take the same one.
+
 Each row of the `tiles` table is one job, with a status of `pending`, `processing`, `done` or `failed`. The password in `docker-compose.yml` is for local development only.
 
 ## Why a job queue?
 
-A plain loop keeps its progress and results in memory, so a crash partway through a large run loses them. The queue records each tile's status and result in Postgres, so finished work can survive a restart. Once the workers are built, they are meant to claim pending tiles and retry ones left unfinished by a crash.
+A plain loop keeps its progress and results in memory, so a crash partway through a large run loses them. The queue records each tile's status and result in Postgres, so finished work can survive a restart. Workers claim pending tiles from the queue. Retrying tiles left unfinished by a crash isn't built yet: a killed worker's tile stays `processing`.
