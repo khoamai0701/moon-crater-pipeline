@@ -2,3 +2,4 @@ ultralytics
 huggingface_hub
 datasets
 pytest
+psycopg[binary]
