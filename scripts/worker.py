@@ -18,6 +18,8 @@ from detection import detect
 DATASET_REPO = "mvdelibas/ay-krater-lro-wac-robbins-v1"
 MODEL_REPO = "mvdelibas/ay-krater-lro-wac-yolo11s-v1"
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://crater:crater@127.0.0.1:5433/crater")
+LEASE_SECONDS = 300  # a claim older than this is treated as abandoned
+MAX_ATTEMPTS = 3     # claims a tile gets before it is given up on
 
 CLAIM_SQL = """
     UPDATE tiles
@@ -26,6 +28,7 @@ CLAIM_SQL = """
         SELECT id
         FROM tiles
         WHERE status = 'pending'
+            OR (status = 'processing' AND claimed_at < now() - make_interval(secs => %(lease_seconds)s) AND attempts < %(max_attempts)s)
         ORDER by created_at, id
         LIMIT 1
         FOR UPDATE SKIP LOCKED
@@ -33,16 +36,22 @@ CLAIM_SQL = """
     RETURNING id, image_path
 """
 
+EXPIRE_SQL = """
+    UPDATE tiles
+    SET status = 'failed', last_error = 'lease expired: no attempts left', finished_at = now()
+    WHERE status = 'processing' AND claimed_at < now() - make_interval(secs => %(lease_seconds)s) AND attempts >= %(max_attempts)s
+"""
+
 DONE_SQL = """
     UPDATE tiles
     SET status = 'done', result = %(result)s, last_error = NULL, finished_at = now()
-    WHERE id = %(id)s
+    WHERE id = %(id)s AND claimed_by = %(worker_id)s
 """
 
 FAILED_SQL = """
     UPDATE tiles
     SET status = 'failed', last_error = %(error)s, finished_at = now()
-    WHERE id = %(id)s
+    WHERE id = %(id)s AND claimed_by = %(worker_id)s
 """
 
 
@@ -61,6 +70,8 @@ def main() -> None:
 
     if not CLAIM_SQL.strip():
         raise SystemExit("CLAIM_SQL is empty: write it first")
+    if not EXPIRE_SQL.strip():
+        raise SystemExit("EXPIRE_SQL is empty: write it first")
 
     data_dir = Path(
         snapshot_download(DATASET_REPO, repo_type="dataset", allow_patterns=["images/test/*"])
@@ -72,8 +83,14 @@ def main() -> None:
     # autocommit: each statement is saved as soon as it runs, so other workers
     # see a claim immediately and no lock is held while the model is working.
     with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+        params = {
+            "worker_id": worker_id,
+            "lease_seconds": LEASE_SECONDS,
+            "max_attempts": MAX_ATTEMPTS,
+        }
         while args.limit is None or processed < args.limit:
-            row = conn.execute(CLAIM_SQL, {"worker_id": worker_id}).fetchone()
+            conn.execute(EXPIRE_SQL, params)
+            row = conn.execute(CLAIM_SQL, params).fetchone()
             if row is None:
                 break  # nothing left to claim
 
@@ -81,11 +98,15 @@ def main() -> None:
             try:
                 craters = find_craters(data_dir / image_path, weights_path)
             except Exception as error:
-                conn.execute(FAILED_SQL, {"id": tile_id, "error": repr(error)})
-                print(f"{image_path}: failed: {error!r}", flush=True)
+                sql, values = FAILED_SQL, {"error": repr(error)}
+                message = f"failed: {error!r}"
             else:
-                conn.execute(DONE_SQL, {"id": tile_id, "result": Jsonb(craters)})
-                print(f"{image_path}: {len(craters)} craters", flush=True)
+                sql, values = DONE_SQL, {"result": Jsonb(craters)}
+                message = f"{len(craters)} craters"
+            saved = conn.execute(sql, {**params, **values, "id": tile_id}).rowcount
+            if not saved:
+                message = "claim lost to another worker, result discarded"
+            print(f"{image_path}: {message}", flush=True)
             processed += 1
 
     print(f"{worker_id} finished, tiles processed: {processed}")

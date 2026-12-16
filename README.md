@@ -10,7 +10,8 @@ One test tile (`lay_test_0000`): 68 detections in red, 88 labeled craters in gre
 
 - **Done:** detection, matching against labeled craters, evaluation on the test set
 - **Done:** a Postgres job queue with an enqueue script and workers that can run side by side
-- **Planned:** crash recovery, batching and backpressure, AWS deployment
+- **Done:** crash recovery, using a time limit (lease) on each claim
+- **Planned:** batching and backpressure, AWS deployment
 
 ## Results
 
@@ -61,8 +62,16 @@ Then queue the test tiles and process them:
 
 To process tiles in parallel, run `worker.py` in more than one terminal. Each worker claims a tile with `FOR UPDATE SKIP LOCKED`, so two workers don't take the same one.
 
+If a worker is killed, its tile stays `processing` until the 5-minute lease expires. A running worker can then claim it again, up to 3 attempts in total; after that it is marked `failed`. A worker can only save a tile it still holds. A tile whose processing raises an error is marked `failed` right away.
+
+With a tile left stuck by an interrupted worker, this checks the recovery rules and rolls back its changes:
+
+```sh
+.venv/bin/python scripts/check_recovery.py
+```
+
 Each row of the `tiles` table is one job, with a status of `pending`, `processing`, `done` or `failed`. The password in `docker-compose.yml` is for local development only.
 
 ## Why a job queue?
 
-A plain loop keeps its progress and results in memory, so a crash partway through a large run loses them. The queue records each tile's status and result in Postgres, so finished work can survive a restart. Workers claim pending tiles from the queue. Retrying tiles left unfinished by a crash isn't built yet: a killed worker's tile stays `processing`.
+A plain loop keeps its progress and results in memory, so a crash partway through a large run loses them. The queue records each tile's status and result in Postgres, so finished work can survive a restart. Workers claim pending tiles from the queue. A tile left unfinished by a crash is picked up again once its lease expires.
