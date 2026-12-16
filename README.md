@@ -1,78 +1,82 @@
 # Moon crater pipeline
 
-Detects craters in images of the Moon from NASA's Lunar Reconnaissance Orbiter, and measures how accurate the detections are. The goal is a fault-tolerant pipeline that processes many image tiles through a job queue.
+A fault-tolerant pipeline that detects craters on NASA Lunar Reconnaissance Orbiter (LRO) images of the Moon.
 
-![A lunar tile with detected craters outlined in red and labeled craters in green](docs/example_tile.png)
+![Craters detected across a region of the Moon, outlined in red](docs/region_craters.jpg)
 
-One test tile (`lay_test_0000`): 68 detections in red, 88 labeled craters in green. Image: LRO WAC mosaic, NASA/GSFC/Arizona State University.
+708 detections on a 2880 × 2880 px region (288 km on a side). Image: LRO WAC mosaic, NASA/GSFC/Arizona State University.
 
-## Status
+## Key numbers
 
-- **Done:** detection, matching against labeled craters, evaluation on the test set
-- **Done:** a Postgres job queue with an enqueue script and workers that can run side by side
-- **Done:** crash recovery, using a time limit (lease) on each claim
-- **Planned:** batching and backpressure, AWS deployment
+- **One large region:** 64 overlapping tiles, 2,328 raw detections, 708 after removing overlap duplicates. This region has no answer key loaded, so 708 is a count, not an accuracy score.
+- **Model accuracy** on 450 labeled test tiles (17,012 craters): precision 0.659, recall 0.766, at confidence ≥ 0.25 and IoU ≥ 0.5.
+- **Parallel workers** share one Postgres queue.
+- **Crash recovery:** a tile abandoned by a killed worker is picked up again.
 
-## Results
+The model and dataset are by `mvdelibas`, not trained or labeled by this project: [YOLO11s crater model](https://huggingface.co/mvdelibas/ay-krater-lro-wac-yolo11s-v1), [LRO WAC crater dataset](https://huggingface.co/datasets/mvdelibas/ay-krater-lro-wac-robbins-v1).
 
-On the 450 test tiles, with confidence ≥ 0.25 and IoU ≥ 0.5:
+## Flow
 
-| Precision | Recall | Hits | Misses | False positives |
-|---|---|---|---|---|
-| 0.694 | 0.721 | 504 | 195 | 222 |
+```mermaid
+flowchart LR
+    A[Big image] --> B[Cut into 64 tiles]
+    B --> C[Producer]
+    C -->|one pending row per tile| D[(Postgres tiles table)]
+    D -->|claim| E[Workers run the model]
+    E -->|save result| D
+    D --> F[Merge]
+    F --> G[One crater list]
+```
 
-The model and dataset are by `mvdelibas` on Hugging Face, not trained or labeled by this project:
+## How it works
 
-- [YOLO11s crater model](https://huggingface.co/mvdelibas/ay-krater-lro-wac-yolo11s-v1)
-- [LRO WAC crater dataset](https://huggingface.co/datasets/mvdelibas/ay-krater-lro-wac-robbins-v1)
+### The queue
 
-## Setup
+Each tile is a row in a Postgres table, marked `pending`, `processing`, `done` or `failed`. A worker claims one pending row and marks it `processing` in a single statement. That statement uses `FOR UPDATE SKIP LOCKED`, so a second worker skips a row that is being claimed and takes the next one. Adding the same tile twice does nothing, so the producer is safe to run again.
+
+### Crash recovery
+
+A claim lasts 5 minutes. If a tile is still `processing` after that, another worker may claim it, up to 3 attempts in total, after which it is marked `failed`. A slow worker might finish after losing its claim, so a result is saved only if `claimed_by` still names that worker.
+
+### Removing duplicates at tile edges
+
+Tiles are 640 px wide and start every 320 px, so neighbors overlap by half. Each tile owns its middle 320 px, extended to the edge for tiles on the border of the image. A detection is kept only by the tile that owns its center. A crater up to 320 px (32 km) across is therefore whole inside the tile responsible for it.
+
+## Known limitations
+
+- **Boundary wobble:** two tiles can place the same center on opposite sides of an ownership line, which duplicates the crater or drops it. In the region above, no two kept boxes overlap at IoU ≥ 0.5; dropped craters have not been measured.
+- **Large worn craters are missed:** several are visibly unboxed in the image above. On the test set, recall for craters 160 px and larger is 0.723, against 0.766 overall. The dataset has no labels above 300 px (30 km).
+- **One laptop so far:** the database and workers have only run on a single machine.
+- **Errors are not retried:** a tile whose processing raises an error is marked `failed` immediately.
+
+## How to run it
+
+Needs Python 3 and Docker.
 
 ```sh
+git clone https://github.com/khoamai0701/moon-crater-pipeline.git
+cd moon-crater-pipeline
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-```
 
-## Usage
-
-The scripts download the model and data they need on first run.
-
-```sh
-.venv/bin/python scripts/run_demo.py        # one tile; saves an annotated image to output/
-.venv/bin/python scripts/evaluate_test.py   # the whole test set
-.venv/bin/python -m pytest tests            # tests
-```
-
-## Job queue
-
-With Docker running:
-
-```sh
 docker compose up -d --wait
 docker compose exec -T db psql -U crater -d crater -v ON_ERROR_STOP=1 < db/schema.sql
 docker compose exec -T db psql -U crater -d crater -v ON_ERROR_STOP=1 < db/002_add_offsets.sql
 ```
 
-Then queue the test tiles and process them:
+Detect craters across the region:
 
 ```sh
-.venv/bin/python scripts/enqueue.py                   # add one job per test tile; safe to run again
-.venv/bin/python scripts/worker.py                    # process pending tiles until none are left
-.venv/bin/python scripts/show_tile.py lay_test_0000   # draw a finished tile and open it (macOS)
+.venv/bin/python scripts/download_region.py
+.venv/bin/python scripts/cut_tiles.py
+.venv/bin/python scripts/enqueue_region.py
+.venv/bin/python scripts/worker.py          # run in several terminals to work in parallel
+.venv/bin/python scripts/merge_region.py    # writes pictures and a crater list to output/
 ```
 
-To process tiles in parallel, run `worker.py` in more than one terminal. Each worker claims a tile with `FOR UPDATE SKIP LOCKED`, so two workers don't take the same one.
-
-If a worker is killed, its tile stays `processing` until the 5-minute lease expires. A running worker can then claim it again, up to 3 attempts in total; after that it is marked `failed`. A worker can only save a tile it still holds. A tile whose processing raises an error is marked `failed` right away.
-
-With a tile left stuck by an interrupted worker, this checks the recovery rules and rolls back its changes:
+Measure accuracy and run the tests:
 
 ```sh
-.venv/bin/python scripts/check_recovery.py
+.venv/bin/python scripts/evaluate_test.py
+.venv/bin/python -m pytest tests
 ```
-
-Each row of the `tiles` table is one job, with a status of `pending`, `processing`, `done` or `failed`. The password in `docker-compose.yml` is for local development only.
-
-## Why a job queue?
-
-A plain loop keeps its progress and results in memory, so a crash partway through a large run loses them. The queue records each tile's status and result in Postgres, so finished work can survive a restart. Workers claim pending tiles from the queue. A tile left unfinished by a crash is picked up again once its lease expires.
