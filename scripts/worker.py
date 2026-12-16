@@ -18,6 +18,7 @@ from detection import detect
 DATASET_REPO = "mvdelibas/ay-krater-lro-wac-robbins-v1"
 MODEL_REPO = "mvdelibas/ay-krater-lro-wac-yolo11s-v1"
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://crater:crater@127.0.0.1:5433/crater")
+LOCAL_DATA_DIR = Path(__file__).resolve().parent.parent / "data"  # region tiles
 LEASE_SECONDS = 300  # a claim older than this is treated as abandoned
 MAX_ATTEMPTS = 3     # claims a tile gets before it is given up on
 
@@ -33,7 +34,7 @@ CLAIM_SQL = """
         LIMIT 1
         FOR UPDATE SKIP LOCKED
     )
-    RETURNING id, image_path
+    RETURNING id, image_path, source_image
 """
 
 EXPIRE_SQL = """
@@ -94,9 +95,11 @@ def main() -> None:
             if row is None:
                 break  # nothing left to claim
 
-            tile_id, image_path = row
+            tile_id, image_path, source_image = row
+            # Region tiles are local files; the others are in the dataset download.
+            root = LOCAL_DATA_DIR if source_image else data_dir
             try:
-                craters = find_craters(data_dir / image_path, weights_path)
+                craters = find_craters(root / image_path, weights_path)
             except Exception as error:
                 sql, values = FAILED_SQL, {"error": repr(error)}
                 message = f"failed: {error!r}"

@@ -50,6 +50,7 @@ With Docker running:
 ```sh
 docker compose up -d --wait
 docker compose exec -T db psql -U crater -d crater -v ON_ERROR_STOP=1 < db/schema.sql
+docker compose exec -T db psql -U crater -d crater -v ON_ERROR_STOP=1 < db/002_add_offsets.sql
 ```
 
 Then queue the test tiles and process them:
