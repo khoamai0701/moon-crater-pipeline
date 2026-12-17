@@ -10,8 +10,9 @@ A fault-tolerant pipeline that detects craters on NASA Lunar Reconnaissance Orbi
 
 - **One large region:** 64 overlapping tiles, 2,328 raw detections, 708 after removing overlap duplicates. This region has no answer key loaded, so 708 is a count, not an accuracy score.
 - **Model accuracy** on 450 labeled test tiles (17,012 craters): precision 0.659, recall 0.766, at confidence ≥ 0.25 and IoU ≥ 0.5.
-- **Parallel workers** share one Postgres queue.
-- **Crash recovery:** a tile abandoned by a killed worker is picked up again.
+- **Speed:** one worker processes 450 tiles in about 44 s, roughly 0.1 s per tile, on a MacBook Pro (M1 Pro). Timed from the first claim to the last saved result, over three runs.
+- **Parallel workers:** two workers sharing the queue split 449 tiles 230 and 219. The speed-up has not been benchmarked.
+- **Crash recovery:** a tile abandoned by a killed worker can be claimed again after 5 minutes, up to 3 attempts.
 
 The model and dataset are by `mvdelibas`, not trained or labeled by this project: [YOLO11s crater model](https://huggingface.co/mvdelibas/ay-krater-lro-wac-yolo11s-v1), [LRO WAC crater dataset](https://huggingface.co/datasets/mvdelibas/ay-krater-lro-wac-robbins-v1).
 
@@ -42,10 +43,25 @@ A claim lasts 5 minutes. If a tile is still `processing` after that, another wor
 
 Tiles are 640 px wide and start every 320 px, so neighbors overlap by half. Each tile owns its middle 320 px, extended to the edge for tiles on the border of the image. A detection is kept only by the tile that owns its center. A crater up to 320 px (32 km) across is therefore whole inside the tile responsible for it.
 
+## Design choices
+
+### Why Postgres instead of Redis or SQS?
+
+I needed a database for the results as well as a to-do list for the workers. SQS or Redis could handle the list, but I would also need a separate database. With Postgres, saving a result and marking the tile `done` happen in one update, so the two can't disagree.
+
+### Why a lease instead of heartbeats?
+
+Each tile takes about 0.1 s, so a tile still unfinished after 5 minutes has probably lost its worker. A few minutes' delay on one tile doesn't matter here. If tiles took hours, the lease would have to be hours too, and I would switch to heartbeats.
+
+### Why owned regions instead of IoU merging?
+
+It is simpler: there is no overlap threshold to choose and no comparing of boxes, and a crater up to 320 px is whole in the tile that owns it. The downside is that near a boundary, two tiles can disagree about a crater's center, which can duplicate or drop it. I haven't measured which method is more accurate.
+
 ## Known limitations
 
 - **Boundary wobble:** two tiles can place the same center on opposite sides of an ownership line, which duplicates the crater or drops it. In the region above, no two kept boxes overlap at IoU ≥ 0.5; dropped craters have not been measured.
-- **Large worn craters are missed:** several are visibly unboxed in the image above. On the test set, recall for craters 160 px and larger is 0.723, against 0.766 overall. The dataset has no labels above 300 px (30 km).
+- **Weaker on large craters:** on the test set, recall for craters 160 px and larger is 0.723, against 0.766 overall, and several large worn craters have no box in the image above. The dataset has no labels above 300 px (30 km).
+- **Single point of failure:** the Postgres database. Workers recover from crashes; the database does not.
 - **One laptop so far:** the database and workers have only run on a single machine.
 - **Errors are not retried:** a tile whose processing raises an error is marked `failed` immediately.
 
@@ -80,3 +96,7 @@ Measure accuracy and run the tests:
 .venv/bin/python scripts/evaluate_test.py
 .venv/bin/python -m pytest tests
 ```
+
+## License
+
+The code is licensed under [AGPL-3.0](LICENSE), the same license as [Ultralytics](https://github.com/ultralytics/ultralytics), which it imports. The model and dataset keep their own licenses.
