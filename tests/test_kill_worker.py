@@ -34,7 +34,6 @@ def database():
     try:
         admin = psycopg.connect(f"{SERVER}/crater", autocommit=True, connect_timeout=3)
     except psycopg.OperationalError:
-        # TODO(human): in CI a missing database must fail the run, not skip.
         if os.environ.get("CI"):
             pytest.fail("Postgres isn't reachable in CI: check postgres service in tests.yml")
         else:
