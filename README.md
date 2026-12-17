@@ -1,5 +1,7 @@
 # Moon crater pipeline
 
+[![tests](https://github.com/khoamai0701/moon-crater-pipeline/actions/workflows/tests.yml/badge.svg)](https://github.com/khoamai0701/moon-crater-pipeline/actions/workflows/tests.yml)
+
 A fault-tolerant pipeline that detects craters on NASA Lunar Reconnaissance Orbiter (LRO) images of the Moon.
 
 ![Craters detected across a region of the Moon, outlined in red](docs/region_craters.jpg)

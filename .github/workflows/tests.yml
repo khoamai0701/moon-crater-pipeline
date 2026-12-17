@@ -1,0 +1,40 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          # A throwaway database that exists only during this run.
+          POSTGRES_USER: crater
+          POSTGRES_PASSWORD: crater
+          POSTGRES_DB: crater
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U crater -d crater"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      # The CPU build of PyTorch is far smaller than the default GPU one.
+      - run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt
+
+      - run: python -m pytest tests -v -rs
