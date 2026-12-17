@@ -13,7 +13,6 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://crater:crater@127.0.
 DATA_DIR = REGION.parent.parent  # data/
 MOON_RADIUS_M = 1_737_400
 
-# TODO(human): write the INSERT statement for one region tile.
 INSERT_SQL = """
     INSERT INTO tiles (image_path, center_lat, center_lon, m_per_px, source_image, x_offset, y_offset)
     VALUES(%(image_path)s, %(center_lat)s, %(center_lon)s, %(m_per_px)s, %(source_image)s, %(x_offset)s, %(y_offset)s)
