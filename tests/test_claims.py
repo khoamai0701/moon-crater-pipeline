@@ -63,3 +63,26 @@ def test_two_workers_claiming_at_once_get_different_tiles(database):
         second_id = b.execute(worker.CLAIM_SQL, params("B")).fetchone()[0]
 
         assert first_id != second_id
+    
+
+def test_worker_downloads_the_dataset_only_for_dataset_tiles(database, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("downloaded the dataset for a region tile")
+
+    with psycopg.connect(database, autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO tiles (image_path, center_lat, center_lon, m_per_px,"
+            " source_image, x_offset, y_offset)"
+            " VALUES ('regions/r/x0000_y0000.png', 0, 0, 100, 'r', 0, 0)"
+        )
+
+    monkeypatch.setattr(worker, "DATABASE_URL", database)
+    monkeypatch.setattr(worker, "snapshot_download", forbidden)
+    monkeypatch.setattr(worker, "hf_hub_download", lambda *a, **k: "no-weights")
+    monkeypatch.setattr(worker, "find_craters", lambda *a: [])
+    monkeypatch.setattr(sys, "argv", ["worker.py"])
+    worker.dataset_dir.cache_clear()
+    worker.main()
+
+    with psycopg.connect(database) as conn:
+        assert conn.execute("SELECT status FROM tiles").fetchone()[0] == "done"

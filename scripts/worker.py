@@ -5,6 +5,7 @@ import argparse
 import os
 import socket
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 import psycopg
@@ -56,11 +57,25 @@ FAILED_SQL = """
 """
 
 
-def find_craters(image_file: Path, weights_path: str) -> list[dict]:
+@lru_cache(maxsize=1)
+def dataset_dir() -> Path:
+    """The dataset's test images, downloaded the first time a tile needs them."""
+    return Path(
+        snapshot_download(DATASET_REPO, repo_type="dataset", allow_patterns=["images/test/*"])
+    )
+
+
+@lru_cache(maxsize=1)
+def weights_path() -> str:
+    """The model file, downloaded the first time a tile needs it."""
+    return hf_hub_download(MODEL_REPO, "ay_krater_yolo11s.pt")
+
+
+def find_craters(image_file: Path, weights: str) -> list[dict]:
     """Detections as plain dicts, ready to be stored as JSON."""
     return [
         {"xyxy": list(d.xyxy), "confidence": d.confidence}
-        for d in detect(str(image_file), weights_path)
+        for d in detect(str(image_file), weights)
     ]
 
 
@@ -74,10 +89,6 @@ def main() -> None:
     if not EXPIRE_SQL.strip():
         raise SystemExit("EXPIRE_SQL is empty: write it first")
 
-    data_dir = Path(
-        snapshot_download(DATASET_REPO, repo_type="dataset", allow_patterns=["images/test/*"])
-    )
-    weights_path = hf_hub_download(MODEL_REPO, "ay_krater_yolo11s.pt")
     worker_id = f"{socket.gethostname()}:{os.getpid()}"
     processed = 0
 
@@ -97,9 +108,9 @@ def main() -> None:
 
             tile_id, image_path, source_image = row
             # Region tiles are local files; the others are in the dataset download.
-            root = LOCAL_DATA_DIR if source_image else data_dir
+            root = LOCAL_DATA_DIR if source_image else dataset_dir()
             try:
-                craters = find_craters(root / image_path, weights_path)
+                craters = find_craters(root / image_path, weights_path())
             except Exception as error:
                 sql, values = FAILED_SQL, {"error": repr(error)}
                 message = f"failed: {error!r}"
