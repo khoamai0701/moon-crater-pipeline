@@ -14,11 +14,29 @@ services:
       - "127.0.0.1:5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      # Run once, on an empty database, in file-name order.
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./db/002_add_offsets.sql:/docker-entrypoint-initdb.d/02-offsets.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U crater -d crater"]
       interval: 2s
       timeout: 3s
       retries: 15
 
+  worker:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment: 
+      DATABASE_URL: "postgresql://crater:crater@db:5432/crater"
+    volumes:
+      # Tiles cut from a big image (read-only), and downloads shared by all workers.
+      - ./data:/app/data:ro
+      - hf_cache:/root/.cache/huggingface
+    # A worker finishes when the queue is empty; one that crashes is restarted.
+    restart: on-failure
+
 volumes:
   pgdata:
+  hf_cache:

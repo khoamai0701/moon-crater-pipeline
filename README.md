@@ -13,7 +13,7 @@ A fault-tolerant pipeline that detects craters on NASA Lunar Reconnaissance Orbi
 - **One large region:** 64 overlapping tiles, 2,328 raw detections, 708 after removing overlap duplicates. This region has no answer key loaded, so 708 is a count, not an accuracy score.
 - **Model accuracy** on 450 labeled test tiles (17,012 craters): precision 0.659, recall 0.766, at confidence ≥ 0.25 and IoU ≥ 0.5.
 - **Speed:** one worker processes 450 tiles in about 44 s, roughly 0.1 s per tile, on a MacBook Pro (M1 Pro). Timed from the first claim to the last saved result, over three runs.
-- **Parallel workers:** two workers sharing the queue split 449 tiles 230 and 219. The speed-up has not been benchmarked.
+- **Parallel workers:** four containers sharing the queue split 450 tiles 112, 112, 113 and 113, and no tile was processed twice. They were not faster on one laptop, see the limitations.
 - **Crash recovery:** a tile abandoned by a killed worker can be claimed again after 5 minutes, up to 3 attempts.
 
 The model and dataset are by `mvdelibas`, not trained or labeled by this project: [YOLO11s crater model](https://huggingface.co/mvdelibas/ay-krater-lro-wac-yolo11s-v1), [LRO WAC crater dataset](https://huggingface.co/datasets/mvdelibas/ay-krater-lro-wac-robbins-v1).
@@ -64,6 +64,7 @@ It is simpler: there is no overlap threshold to choose and no comparing of boxes
 - **Boundary wobble:** two tiles can place the same center on opposite sides of an ownership line, which duplicates the crater or drops it. In the region above, no two kept boxes overlap at IoU ≥ 0.5; dropped craters have not been measured.
 - **Weaker on large craters:** on the test set, recall for craters 160 px and larger is 0.723, against 0.766 overall, and several large worn craters have no box in the image above. The dataset has no labels above 300 px (30 km).
 - **Single point of failure:** the Postgres database. Workers recover from crashes; the database does not.
+- **More workers on one laptop were slower:** four containers took 93 s for 450 tiles, against 44 s for one worker run directly. I haven't found the cause; they share the same CPU cores, and Docker on a Mac adds overhead.
 - **One laptop so far:** the database and workers have only run on a single machine.
 - **Errors are not retried:** a tile whose processing raises an error is marked `failed` immediately.
 
@@ -77,9 +78,7 @@ cd moon-crater-pipeline
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 
-docker compose up -d --wait
-docker compose exec -T db psql -U crater -d crater -v ON_ERROR_STOP=1 < db/schema.sql
-docker compose exec -T db psql -U crater -d crater -v ON_ERROR_STOP=1 < db/002_add_offsets.sql
+docker compose up -d --wait db    # the tiles table is created the first time it starts
 ```
 
 Detect craters across the region:
@@ -89,6 +88,7 @@ Detect craters across the region:
 .venv/bin/python scripts/cut_tiles.py
 .venv/bin/python scripts/enqueue_region.py
 .venv/bin/python scripts/worker.py          # run in several terminals to work in parallel
+docker compose up worker --scale worker=4   # or run 4 workers in containers (the image is about 2.4 GB)
 .venv/bin/python scripts/merge_region.py    # writes pictures and a crater list to output/
 ```
 
