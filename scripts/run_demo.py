@@ -9,6 +9,7 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from config import CONFIDENCE_CUTOFF
 from detection import detect
 from labels import load_yolo_labels
 from matching import match_detections
@@ -27,7 +28,7 @@ def main() -> None:
     with Image.open(image_path) as img:
         img_w, img_h = img.size
 
-    detections = detect(image_path, weights_path, imgsz=640, conf=0.25)
+    detections = detect(image_path, weights_path, imgsz=640, conf=CONFIDENCE_CUTOFF)
     ground_truth = load_yolo_labels(label_path, img_w, img_h)
     report = match_detections(detections, ground_truth, iou_threshold=0.5)
 

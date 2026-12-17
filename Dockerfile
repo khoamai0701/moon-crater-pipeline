@@ -14,7 +14,7 @@ RUN pip install --no-cache-dir torch torchvision --index-url https://download.py
     && pip install --no-cache-dir -r requirements.txt
 
 # Only what the worker needs.
-COPY detection.py detection_types.py ./
+COPY config.py detection.py detection_types.py ./
 COPY scripts/worker.py scripts/
 
 CMD ["python", "scripts/worker.py"]

@@ -6,13 +6,14 @@ A fault-tolerant pipeline that detects craters on NASA Lunar Reconnaissance Orbi
 
 ![Craters detected across a region of the Moon, outlined in red](docs/region_craters.jpg)
 
-708 detections on a 2880 × 2880 px region (288 km on a side). Image: LRO WAC mosaic, NASA/GSFC/Arizona State University.
+632 detections on a 2880 × 2880 px region (288 km on a side). Image: LRO WAC mosaic, NASA/GSFC/Arizona State University.
 
 ## Key numbers
 
-- **One large region:** 64 overlapping tiles, 2,328 raw detections, 708 after removing overlap duplicates. This region has no answer key loaded, so 708 is a count, not an accuracy score.
-- **Model accuracy** on 450 labeled test tiles (17,012 craters): precision 0.659, recall 0.766, at confidence ≥ 0.25 and IoU ≥ 0.5.
-- **Speed:** one worker processes 450 tiles in about 44 s, roughly 0.1 s per tile, on a MacBook Pro (M1 Pro). Timed from the first claim to the last saved result, over three runs.
+- **One large region:** 64 overlapping tiles, 2,046 raw detections, 632 after removing overlap duplicates. This region has no answer key loaded, so 632 is a count, not an accuracy score.
+- **Model accuracy** on 450 labeled test tiles (17,012 craters): precision 0.698, recall 0.734, F1 0.716, at confidence ≥ 0.30 and IoU ≥ 0.5.
+- **Confidence cutoff 0.30**, chosen on the 450 validation tiles, where F1 is flat from 0.25 to 0.40 and 0.30 gives about as many detections as labeled craters. The cutoff was not tuned on the test split. On test the detections are 5% more than the labeled craters.
+- **Speed:** one worker processes 450 tiles in about 45 s, roughly 0.1 s per tile, on a MacBook Pro (M1 Pro). Timed from the first claim to the last saved result, over three runs.
 - **Parallel workers:** four containers sharing the queue split 450 tiles 112, 112, 113 and 113, and no tile was processed twice. They were not faster on one laptop, see the limitations.
 - **Crash recovery:** a tile abandoned by a killed worker can be claimed again after 5 minutes, up to 3 attempts.
 
@@ -62,9 +63,9 @@ It is simpler: there is no overlap threshold to choose and no comparing of boxes
 ## Known limitations
 
 - **Boundary wobble:** two tiles can place the same center on opposite sides of an ownership line, which duplicates the crater or drops it. In the region above, no two kept boxes overlap at IoU ≥ 0.5; dropped craters have not been measured.
-- **Weaker on large craters:** on the test set, recall for craters 160 px and larger is 0.723, against 0.766 overall, and several large worn craters have no box in the image above. The dataset has no labels above 300 px (30 km).
+- **Weaker on large craters:** on the test set, recall for craters 160 px and larger is 0.689, against 0.734 overall, and several large worn craters have no box in the image above. The dataset has no labels above 300 px (30 km).
 - **Single point of failure:** the Postgres database. Workers recover from crashes; the database does not.
-- **More workers on one laptop were slower:** four containers took 93 s for 450 tiles, against 44 s for one worker run directly. I haven't found the cause; they share the same CPU cores, and Docker on a Mac adds overhead.
+- **More workers on one laptop were slower:** four containers took 93 s for 450 tiles, against 45 s for one worker run directly. I haven't found the cause; they share the same CPU cores, and Docker on a Mac adds overhead.
 - **One laptop so far:** the database and workers have only run on a single machine.
 - **Errors are not retried:** a tile whose processing raises an error is marked `failed` immediately.
 
@@ -92,10 +93,12 @@ docker compose up worker --scale worker=4   # or run 4 workers in containers (th
 .venv/bin/python scripts/merge_region.py    # writes pictures and a crater list to output/
 ```
 
-Measure accuracy and run the tests:
+Measure accuracy, choose a cutoff and run the tests:
 
 ```sh
-.venv/bin/python scripts/evaluate_test.py
+.venv/bin/python scripts/evaluate_test.py                 # the test split, at the cutoff in config.py
+.venv/bin/python scripts/collect_detections.py val        # save every detection on the validation split
+.venv/bin/python scripts/threshold_curve.py val           # precision, recall and F1 at each cutoff
 .venv/bin/python -m pytest tests
 ```
 

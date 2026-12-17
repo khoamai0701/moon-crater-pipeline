@@ -10,13 +10,14 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from config import CONFIDENCE_CUTOFF
 from detection import detect
 from labels import load_yolo_labels
 from matching import MatchReport, match_detections
 
 DATASET_REPO = "mvdelibas/ay-krater-lro-wac-robbins-v1"
 MODEL_REPO = "mvdelibas/ay-krater-lro-wac-yolo11s-v1"
-CONF = 0.25
+CONF = CONFIDENCE_CUTOFF
 IOU_THRESHOLD = 0.5
 
 
