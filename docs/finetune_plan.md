@@ -1,6 +1,6 @@
 # Fine-tuning plan
 
-Status: plan only. No training code and no filter code exist yet.
+Status: plan only. No training code exists yet.
 
 ## Goal
 
@@ -21,7 +21,7 @@ Count craters per region for a crater-density age map. Fake craters and missed c
 | Many misses were detected, just under the cutoff | 2,986 of 5,567 misses (54%) had a detection below 0.30 |
 | Background false positives dominate | 4,639 of 5,612 false positives (83%), 3,533 of them under 40 px |
 | Many background errors may be real, unlabeled craters | Observed by eye on 20 random samples: about half looked real. With only 20 samples, "about half" could be anywhere from roughly 30% to 70%. |
-| The model draws boxes on black no-data edges | Observed by eye. Not yet counted. |
+| Dark edge areas are cast shadows, not no-data | A first reading was that the model draws boxes on black no-data edges. Checked and rejected: see the decision log. |
 | No dramatic failure by size or terrain | Recall 0.68 to 0.75 and precision 0.60 to 0.73 across sizes; terrain gaps are within a few hundredths |
 
 ## What the model card says (huggingface.co/mvdelibas/ay-krater-lro-wac-yolo11s-v1)
@@ -30,23 +30,15 @@ Count craters per region for a crater-density age map. Fake craters and missed c
 - The labels come from the Robbins catalog, which is **complete only above about 2 km**. At 100 m/px that is about **20 px**. Smaller craters are unlabeled, so a real detection under about 20 px is scored as a false positive.
 - Weights: the card lists license CC0 1.0 and adds that the YOLO11 architecture and training code come from Ultralytics (AGPL-3.0), "check that licence for your use case".
 
-## Decision A: filter boxes that sit mostly over black pixels
-
-A normal code change, with tests, applied after the model runs. No training.
-
-- **The rule is written by the project owner.** It decides how "mostly black" is measured: which pixel values count as black, how much of the box, and what to do with boxes at the tile edge.
-- Where it goes: a small function in its own module, applied wherever detections are produced, so evaluation and the pipeline stay in agreement.
-- Things to watch: no-data areas are stored as JPEG, so pixels near a black edge may not be exactly 0. Dark crater shadows are not exactly black, but must be checked, not assumed.
-
 ## Decision C: a size floor for scoring
 
-Ignore detections and labels under about **20 px** when scoring.
+**Rule:** a box counts only if `max(width, height) >= 20` px. It is applied to **both detections and labels, before matching**. The rule is written by the project owner as `passes_size_floor` in `size_floor.py`, and `--min-size` in `scripts/analyze_val_errors.py` applies it.
 
-- **The rule is written by the project owner.** It decides the exact floor and whether it uses the box's longer side or its area.
-- Why: the labels start at about 20 px (any label smaller than that is a crater clipped by a tile edge), so a real small crater cannot be told apart from a false one. The age map has the same need.
+- Why: the labels start at about 20 px, so a real small crater cannot be told apart from a false one. The age map has the same need.
+- Why the longer side: a crater sliced by a tile edge has one short side and is still a large crater, so it should count.
 - Labels are "complete above about 2 km", so some craters just above 20 px may still be missing. We can check this on val by also trying 30 px and 40 px. That check is optional.
 
-**A and C are measured together on val** with four scorings: neither, A only, C only, and both. We record precision, recall, F1, the detections-per-labeled ratio and the number of true hits removed (which should be close to zero for A). Because C changes what is scored, it applies to the old model, the controls and the targeted model alike.
+**Scoring is measured on val in two variants: without the floor and with it.** We record precision, recall, F1 and the detections-per-labeled ratio for each. Because C changes what is scored, it applies to the old model, the controls and the targeted model alike.
 
 ## Decision B: three fine-tuning runs on Colab
 
@@ -98,7 +90,7 @@ A difference between two models only means something if it is larger than the ra
 
 ## Steps in order
 
-1. Decisions A and C: write the rules and tests, and measure the four scorings on val. No training.
+1. Decision C: write the rule and its tests, and measure the two scorings (with and without the floor) on val. No training.
 2. Add `--weights` and `--imgsz` options to `collect_detections.py` and the detector.
 3. Set up Colab: dataset download, Secrets token, the explicit optimizer, seeds.
 4. Control A, then Control B. Evaluate the last 5 checkpoints of each for epoch jitter.
@@ -119,3 +111,5 @@ A difference between two models only means something if it is larger than the ra
 | 2026-12-18 | 30 epochs, patience 10 | planning |
 | 2026-12-18 | Primary comparison at each model's own best val cutoff, with 0.30 reported next to it | planning |
 | 2026-12-18 | `imgsz=960` described as upscaling with no new detail | planning |
+| 2026-12-18 | **Rejected: Decision A**, a filter for boxes mostly over black pixels. Evidence: no no-data pixels in val (17 pixels at exactly 0 among 184 million, none in any edge-touching region at 2 or below), none in train (2,100 tiles) or in the downloaded region. The big dark edge areas are cast shadows with texture, and the darkest 10% of pixels inside labeled craters sit at 6 to 10. A "black" cutoff high enough to catch them would delete real shadowed craters. **Worth rechecking** if we ever run near the poles or the edge of the mosaic, where no-data may appear. | val, train, region |
+| 2026-12-18 | Decision C rule: a box counts if `max(width, height) >= 20` px, applied to both detections and labels before matching. Scoring stays at two variants, with and without the floor. | val |
