@@ -4,7 +4,12 @@ Precision and recall at any higher confidence can then be worked out from the fi
 without running the model again.
 
 Usage: python scripts/collect_detections.py val
+       python scripts/collect_detections.py val --weights runs/control_a/best.pt --imgsz 960
 The test split is only for final numbers, so it needs --final.
+
+By default it uses the published model at 640 px and writes output/<split>_detections.json.
+With --weights or --imgsz it writes output/<split>_detections_<weights name>_<imgsz>.json
+instead (or the path given by --out), so a new model never overwrites the baseline file.
 """
 from __future__ import annotations
 
@@ -26,13 +31,28 @@ from labels import load_yolo_labels
 
 DATASET_REPO = "mvdelibas/ay-krater-lro-wac-robbins-v1"
 MODEL_REPO = "mvdelibas/ay-krater-lro-wac-yolo11s-v1"
+MODEL_FILE = "ay_krater_yolo11s.pt"
+DEFAULT_IMGSZ = 640
 LOWEST_CONF = 0.05
+
+
+def output_name(split: str, weights: str | None, imgsz: int) -> str:
+    """The baseline keeps its old name; any other model or image size gets a name of its own."""
+    if weights is None and imgsz == DEFAULT_IMGSZ:
+        return f"{split}_detections.json"
+    model = Path(weights).parent.name + "_" + Path(weights).stem if weights else "published"
+    return f"{split}_detections_{model}_{imgsz}.json"
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("split", choices=["val", "test"])
     parser.add_argument("--final", action="store_true", help="allow the test split")
+    parser.add_argument("--weights", type=Path, default=None,
+                        help="a .pt file to use instead of the published model")
+    parser.add_argument("--imgsz", type=int, default=DEFAULT_IMGSZ,
+                        help="image size the model sees (use the size it was trained at)")
+    parser.add_argument("--out", type=Path, default=None, help="where to save the result")
     args = parser.parse_args()
     if args.split == "test" and not args.final:
         raise SystemExit("the test split is only for final numbers: add --final")
@@ -44,7 +64,12 @@ def main() -> None:
             allow_patterns=[f"images/{args.split}/*", f"labels/{args.split}/*"],
         )
     )
-    weights = hf_hub_download(MODEL_REPO, "ay_krater_yolo11s.pt")
+    if args.weights is not None:
+        if not args.weights.is_file():
+            raise SystemExit(f"weights file not found: {args.weights}")
+        weights = str(args.weights)
+    else:
+        weights = hf_hub_download(MODEL_REPO, MODEL_FILE)
     images = sorted((data_dir / "images" / args.split).glob("*.jpg"))
 
     tiles = []
@@ -54,7 +79,7 @@ def main() -> None:
             width, height = img.size
         label_path = data_dir / "labels" / args.split / f"{image_path.stem}.txt"
         truth = load_yolo_labels(str(label_path), width, height) if label_path.exists() else []
-        found = detect(str(image_path), weights, conf=LOWEST_CONF)
+        found = detect(str(image_path), weights, imgsz=args.imgsz, conf=LOWEST_CONF)
         tiles.append(
             {
                 "tile": image_path.name,
@@ -67,8 +92,10 @@ def main() -> None:
 
     out_dir = ROOT / "output"
     out_dir.mkdir(exist_ok=True)
-    out_path = out_dir / f"{args.split}_detections.json"
-    out_path.write_text(json.dumps({"split": args.split, "lowest_conf": LOWEST_CONF, "tiles": tiles}))
+    out_path = args.out or out_dir / output_name(args.split, str(args.weights) if args.weights else None, args.imgsz)
+    model_name = args.weights.name if args.weights else f"{MODEL_REPO}/{MODEL_FILE}"
+    out_path.write_text(json.dumps({"split": args.split, "lowest_conf": LOWEST_CONF, "imgsz": args.imgsz,
+                                    "weights": model_name, "tiles": tiles}))
 
     total = sum(len(t["detections"]) for t in tiles)
     print(f"{len(tiles)} tiles, {sum(len(t['truth']) for t in tiles)} labeled craters, "
