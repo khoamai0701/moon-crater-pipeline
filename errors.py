@@ -6,8 +6,6 @@ from matching import BBox, iou
 MATCH_IOU = 0.5  # this much overlap counts as "the same crater"
 NEAR_IOU = 0.1   # less overlap than this means "nowhere near"
 
-# TODO(human): write both functions below, following their docstrings.
-# tests/test_errors.py checks them.
 
 
 def classify_false_positive(det: BBox, truth: list[BBox], matched_truth: list[BBox]) -> str:
@@ -52,4 +50,15 @@ def classify_miss(truth_box: BBox, kept: list[BBox], below_cutoff: list[BBox]) -
                          overlaps it by MATCH_IOU or more: a lower cutoff would have found it.
       "never_detected" - neither of the above.
     """
-    raise NotImplementedError("write classify_miss")
+    kept_scores = [iou(truth_box, kept_box) for kept_box in kept]
+    below_scores = [iou(truth_box, below_box) for below_box in below_cutoff]
+
+    best_kept = max(kept_scores, default=0)
+    best_below = max(below_scores, default=0)
+
+    if NEAR_IOU <= best_kept < MATCH_IOU:
+        return "poor_box"
+    elif best_below >= MATCH_IOU:
+        return "low_confidence"
+    else:
+        return "never_detected"
