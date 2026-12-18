@@ -2,9 +2,16 @@
 
 Uses output/val_detections.json (scripts/collect_detections.py val) at the cutoff in config.py.
 Writes every classified mistake to output/val_errors.json.
+
+    python scripts/analyze_val_errors.py                 # score everything
+    python scripts/analyze_val_errors.py --min-size 20   # ignore detections and labels under 20 px
+
+With --min-size the floor is applied to detections and labels before matching, and the
+mistakes go to output/val_errors_min<N>.json so the unfiltered file is left alone.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import sys
@@ -21,6 +28,7 @@ from config import CONFIDENCE_CUTOFF
 from detection_types import Detection
 from errors import classify_false_positive, classify_miss
 from matching import match_detections
+from size_floor import passes_size_floor
 
 DATASET_REPO = "mvdelibas/ay-krater-lro-wac-robbins-v1"
 IOU_THRESHOLD = 0.5
@@ -60,7 +68,7 @@ def tile_terrain(tiles: list[dict]) -> tuple[dict[str, str], dict[str, float]]:
     return {name: TERRAINS[min(int(i / third), 2)] for i, name in enumerate(ranked)}, brightness
 
 
-def main() -> None:
+def main(min_size: float | None = None) -> None:
     saved = json.loads((ROOT / "output" / "val_detections.json").read_text())
     tiles = saved["tiles"]
     terrain, brightness = tile_terrain(tiles)
@@ -71,6 +79,9 @@ def main() -> None:
     for tile in tiles:
         truth = [tuple(b) for b in tile["truth"]]
         all_dets = [(tuple(d["xyxy"]), d["confidence"]) for d in tile["detections"]]
+        if min_size is not None:  # the size floor, before any matching
+            truth = [b for b in truth if passes_size_floor(b, min_size)]
+            all_dets = [(b, c) for b, c in all_dets if passes_size_floor(b, min_size)]
         kept = [Detection(xyxy=box, confidence=c) for box, c in all_dets if c >= CONFIDENCE_CUTOFF]
         below = [box for box, c in all_dets if c < CONFIDENCE_CUTOFF]
         report = match_detections(kept, truth, IOU_THRESHOLD)
@@ -90,10 +101,11 @@ def main() -> None:
             labels.append((tile["tile"], size_name(gt), where, kind))
             mistakes.append({"tile": tile["tile"], "kind": "miss", "type": kind, "box": gt})
 
-    out = ROOT / "output" / "val_errors.json"
+    out = ROOT / "output" / ("val_errors.json" if min_size is None else f"val_errors_min{min_size:g}.json")
     out.write_text(json.dumps(mistakes))
 
-    print(f"val, cutoff {CONFIDENCE_CUTOFF}: {len(tiles)} tiles, {len(labels)} labeled craters, "
+    floor = "no size floor" if min_size is None else f"size floor {min_size:g} px"
+    print(f"val, cutoff {CONFIDENCE_CUTOFF}, {floor}: {len(tiles)} tiles, {len(labels)} labeled craters, "
           f"{len(detections)} detections\n")
 
     def report_table(title, rows, group_index, order, noun):
@@ -128,4 +140,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--min-size", type=float, default=None, metavar="PX",
+                        help="ignore detections and labels whose longer side is under PX pixels")
+    main(parser.parse_args().min_size)
