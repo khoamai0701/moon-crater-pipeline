@@ -40,7 +40,13 @@ def output_name(split: str, weights: str | None, imgsz: int) -> str:
     """The baseline keeps its old name; any other model or image size gets a name of its own."""
     if weights is None and imgsz == DEFAULT_IMGSZ:
         return f"{split}_detections.json"
-    model = Path(weights).parent.name + "_" + Path(weights).stem if weights else "published"
+    if weights is None:
+        model = "published"
+    else:
+        path = Path(weights)
+        # Training saves <run name>/weights/best.pt, so name the file after the run, not "weights".
+        run = path.parent.parent.name if path.parent.name == "weights" else path.parent.name
+        model = f"{run}_{path.stem}"
     return f"{split}_detections_{model}_{imgsz}.json"
 
 

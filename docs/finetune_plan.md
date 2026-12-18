@@ -53,7 +53,8 @@ All start from the existing crater model (`ay_krater_yolo11s.pt`), train on the 
 Settings shared by all three:
 - **30 epochs, patience 10**, and a checkpoint saved every epoch.
 - **`lr0=0.001` with the optimizer set explicitly** (for example AdamW). With the default `optimizer=auto`, Ultralytics ignores `lr0` and chooses its own value, which would be 0.002 here.
-- Everything else at default.
+- **`warmup_bias_lr=0.0`**, the one other change. The library default of 0.1 would start the bias weights at 100 times `lr0` during the 3 warmup epochs. Ultralytics' own `auto` mode sets it to 0 for the same reason.
+- Everything else at default, including batch size 16. If 960 px runs out of GPU memory, the batch size will have to change for that run, and that will be recorded as a confound.
 
 **What the targeted run changes:** the 960 px size upscales the same 640 px tiles. It adds **no new detail**; the pixels contain nothing they didn't before. It only makes craters larger relative to what the network can resolve, which may change how it detects small ones. The model must also be run at `imgsz=960` when it is used, so `detect()` and `collect_detections.py` need an image-size option and a weights option.
 
@@ -114,3 +115,5 @@ A difference between two models only means something if it is larger than the ra
 | 2026-12-18 | **Rejected: Decision A**, a filter for boxes mostly over black pixels. Evidence: no no-data pixels in val (17 pixels at exactly 0 among 184 million, none in any edge-touching region at 2 or below), none in train (2,100 tiles) or in the downloaded region. The big dark edge areas are cast shadows with texture, and the darkest 10% of pixels inside labeled craters sit at 6 to 10. A "black" cutoff high enough to catch them would delete real shadowed craters. **Worth rechecking** if we ever run near the poles or the edge of the mosaic, where no-data may appear. | val, train, region |
 | 2026-12-18 | Decision C rule: a box counts if `max(width, height) >= 20` px, applied to both detections and labels before matching. Scoring stays at two variants, with and without the floor. | val |
 | 2026-12-18 | All model comparisons from now on use `--min-size 20` (the size floor from Decision C), including the paired bootstrap in `scripts/bootstrap_compare.py`. | val |
+| 2026-12-18 | `warmup_bias_lr=0.0` for all runs: with an explicit AdamW the default 0.1 is 100 times `lr0`. A deviation from "everything else default". | Ultralytics source |
+| 2026-12-18 | Training lives in `notebooks/finetune.ipynb` (Colab, saves to Drive, train and val only). `collect_detections.py` names output files after the run folder, so runs cannot overwrite each other. | planning |
