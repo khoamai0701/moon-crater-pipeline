@@ -104,4 +104,6 @@ Measure accuracy, choose a cutoff and run the tests:
 
 ## License
 
-The code is licensed under [AGPL-3.0](LICENSE), the same license as [Ultralytics](https://github.com/ultralytics/ultralytics), which it imports. The model and dataset keep their own licenses.
+The code is licensed under [AGPL-3.0](LICENSE), the same license as [Ultralytics](https://github.com/ultralytics/ultralytics), which it imports.
+
+The model weights and the dataset are by `mvdelibas` and are listed as CC0 1.0 on their Hugging Face pages. The model card also notes that the YOLO11 architecture and training code come from Ultralytics (AGPL-3.0) and asks users to check that license for their own use.
