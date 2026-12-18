@@ -1,6 +1,6 @@
 # Fine-tuning plan
 
-Status: plan only. No training code exists yet.
+Status: the first recipe (`lr0=0.001`) was run once, scored, and retired. The new recipe (`lr0=0.0001`) has two runs planned and not yet run. See the decision log.
 
 ## Goal
 
@@ -10,7 +10,7 @@ Count craters per region for a crater-density age map. Fake craters and missed c
 
 - All failure analysis and every decision uses the **validation split**.
 - The **test split stays sealed** until one final old-versus-new comparison. `scripts/collect_detections.py test` already refuses to run without `--final`.
-- **Experiment cap: three training runs in all:** two control runs (two seeds) and one targeted run. Nothing beyond that.
+- **Experiment cap (revised 2026-12-18).** Under the first recipe (`lr0=0.001`), Control A finished and Control B was started and abandoned. The new recipe (`lr0=0.0001`) gets **exactly two runs: one control and one targeted. Nothing beyond that.** That makes four training runs started in all, one of them abandoned.
 - Training runs on Colab. The Hugging Face token is read-only and lives in Colab's Secrets panel, never in a file in this repository.
 
 ## What we found on val (cutoff 0.30)
@@ -40,42 +40,64 @@ Count craters per region for a crater-density age map. Fake craters and missed c
 
 **Scoring is measured on val in two variants: without the floor and with it.** We record precision, recall, F1 and the detections-per-labeled ratio for each. Because C changes what is scored, it applies to the old model, the controls and the targeted model alike.
 
-## Decision B: three fine-tuning runs on Colab
+## Which inference path counts (train/serve skew)
 
-All start from the existing crater model (`ay_krater_yolo11s.pt`), train on the train split only, and score on val. The data file given to training has no `test` entry, so training cannot touch test.
+**All comparisons use the pipeline's own path:** `scripts/collect_detections.py`, which calls `detect()`, which calls `model.predict` on each tile at its own size (640 px, no padding). This is the path the worker and the age map use. **Never `model.val()`.**
 
-| Run | Image size | Seed |
-|---|---|---|
-| **Control A** | 640 | 0 |
-| **Control B** | 640 | 1 |
-| **Targeted** | 960 | 0 |
+Why, found 2026-12-18. Ultralytics' validation pads each batch to `ceil(640/32 + 0.5) * 32 = 672` px (`pad=0.5` in `ultralytics/data/build.py`, the batch shapes in `ultralytics/data/base.py`). The pipeline feeds 640. Same weights, same 450 val tiles:
 
-Settings shared by all three:
+- `val()` outputs about 6,000 more boxes (at confidence 0.05 or more): 51,203 against 45,231 for the original, 42,929 against 36,663 for Control A. Only 79% (original) and 75% (Control A) of the pipeline's boxes also appear in `val()`'s output (IoU above 0.9).
+- On 12 tiles, `predict` on a copy padded to 672 px reproduces 85 to 87% of `val()`'s boxes, against 65 to 72% unpadded. Padding explains most of the difference, **not all; the remainder is not pinned down.**
+- Our F1 (20 px floor, best cutoff on a 0.05 grid), pipeline path against `val()` path: original 0.700 against 0.712, Control A 0.651 against 0.700. The gap between the models is -0.049 on the pipeline path and -0.012 on the `val()` path.
+- Control A is much more sensitive to the path than the original. The cause is untested; one guess is that the fine-tune leans on the gray padding.
+
+This is **train/serve skew**: Ultralytics' per-epoch validation, its choice of `best.pt` and the mAP in its logs all run on the padded path, while the pipeline serves unpadded input. A checkpoint that is best on one path is not necessarily best on the other, so Ultralytics' mAP never decides anything here. Whether to run the pipeline padded, or to train with matching input, is **not decided**.
+
+## Decision B: two fine-tuning runs on Colab (revised 2026-12-18)
+
+**The first recipe (`lr0=0.001`) is retired.**
+- **Control A** (seed 0, 640) finished. Its val mAP50 swung between 0.555 and 0.765 from one epoch to the next. The best epoch was 6, and training stopped at epoch 16 (patience 10). On the pipeline path with the 20 px floor, its best val F1 was 0.651 (at cutoff 0.20), against 0.700 for the original (at 0.30); the bootstrap interval for the difference was -0.054 to -0.043.
+- **Control B** (seed 1) was started. Its folder in the downloaded zip has no results file and no weights, so it is **not verified from files**. The project owner reports from the Colab log that it bounced the same way and peaked by epoch 2 to 6.
+- Reading: the recipe is unstable, so this is a recipe fix and not score-tuning. One new value is tried, chosen from the shape of the training curve. It was chosen after seeing Control A's val F1 below the original's, so val has been used for this decision.
+
+**New recipe: `lr0=0.0001`, everything else the same.** All start from the existing crater model (`ay_krater_yolo11s.pt`), train on the train split only, and score on val. The data file given to training has no `test` entry, so training cannot touch test.
+
+| Run | Image size | Seed | Run folder on Drive |
+|---|---|---|---|
+| **Control** | 640 | 0 | `seed0_img640_lr0.0001` |
+| **Targeted** | 960 | 0 | `seed0_img960_lr0.0001` |
+
+The notebook adds the learning rate to the run name, so the old `seed0_img640` folder is never overwritten.
+
+Settings shared by both:
 - **30 epochs, patience 10**, and a checkpoint saved every epoch.
-- **`lr0=0.001` with the optimizer set explicitly** (for example AdamW). With the default `optimizer=auto`, Ultralytics ignores `lr0` and chooses its own value, which would be 0.002 here.
-- **`warmup_bias_lr=0.0`**, the one other change. The library default of 0.1 would start the bias weights at 100 times `lr0` during the 3 warmup epochs. Ultralytics' own `auto` mode sets it to 0 for the same reason.
+- **`lr0=0.0001` with the optimizer set explicitly to AdamW.** With the default `optimizer=auto`, Ultralytics ignores `lr0` and chooses its own value, which would be 0.002 here.
+- **`warmup_bias_lr=0.0`**, the one other change from the defaults. The library default of 0.1 would start the bias weights at 1,000 times `lr0` during the 3 warmup epochs. Ultralytics' own `auto` mode sets it to 0 for the same reason.
 - Everything else at default, including batch size 16. If 960 px runs out of GPU memory, the batch size will have to change for that run, and that will be recorded as a confound.
 
 **What the targeted run changes:** the 960 px size upscales the same 640 px tiles. It adds **no new detail**; the pixels contain nothing they didn't before. It only makes craters larger relative to what the network can resolve, which may change how it detects small ones. The model must also be run at `imgsz=960` when it is used, so `detect()` and `collect_detections.py` need an image-size option and a weights option.
 
 Estimates, not measurements: roughly 1 to 2 minutes per epoch at 640 on a free Colab GPU, and about 2.25 times that at 960 (the pixel count). Patience may end a run early.
 
-**Which checkpoint stands for a run:** the `best.pt` that Ultralytics picks on val. It is chosen by its own mAP-based score, not by our F1, which avoids selecting on our own headline number.
+**Which checkpoint stands for a run:** the `best.pt` that Ultralytics picks on val. It is chosen by its own mAP-based score, not by our F1, which avoids selecting on our own headline number. That score is measured on the padded path (see above), so it is only a starting point: the last 5 epoch checkpoints are also scored on the pipeline path.
 
 ## How we measure "the noise"
 
 A difference between two models only means something if it is larger than the random variation we would see anyway. There are three sources.
 
 1. **Which tiles are in val (sampling noise).** The 450 val tiles are one sample. We use a **paired bootstrap**: draw 450 tiles at random with replacement, compute F1 for both models on that same draw, and take the difference. Repeat 1,000 times. The 2.5th to 97.5th percentile of those differences is the noise interval. Tiles are the unit, because craters within a tile are not independent. Each model's best cutoff is chosen on the full val set first and held fixed in the draws; this is slightly optimistic, equally for both models.
-2. **Which epoch we stop at (epoch jitter).** We evaluate each control's **last 5 epoch checkpoints** and record the range of F1.
-3. **Which random seed (seed noise).** Control A and Control B differ only in seed, so the gap between them is a **crude** estimate. Two runs are too few for a reliable spread, and the doc does not pretend otherwise.
+2. **Which epoch we stop at (epoch jitter).** We evaluate each run's **last 5 epoch checkpoints** on the pipeline path and record the range of F1. Under the retired recipe the per-epoch val mAP50 swung by more than 0.2, so this source can be large.
+3. **Which random seed (seed noise).** With one run per setting, **seed noise is not measured** under the new recipe. The result is stated with that gap, not corrected for it.
 
-**Rule, fixed before any training:** the targeted run beats the controls only if both hold:
-- the paired-bootstrap interval for (targeted minus the **better** control) F1 is entirely above 0, and
-- that difference is larger than the largest of: the epoch-jitter range, and the gap between Control A and Control B.
+**Rule:** the targeted run beats the control only if both hold:
+- the paired-bootstrap interval for (targeted minus control) F1 is entirely above 0, and
+- that difference is larger than the epoch-jitter range (the larger of the two runs' ranges).
+
+The earlier version of this rule also compared against the gap between two control seeds. With the second seed dropped, that part is gone.
 
 ## Success criteria and guardrails
 
+- **All scoring** goes through `collect_detections.py` and `bootstrap_compare.py` with `--min-size 20`, on the pipeline path. Never `model.val()`.
 - **Primary:** val F1 at **each model's own best cutoff**, by the rule above. A model's best cutoff is the one that maximizes val F1; if several are within 0.002, take the one whose detections-per-labeled ratio is closest to 1.
 - **Reported next to it:** val F1 at the fixed cutoff 0.30.
 - **Guardrails ("without hurting other cases"):** detections-per-labeled ratio stays between 0.9 and 1.1; no size or terrain group's recall or precision gets worse by more than its rough margin; duplicates stay near zero.
@@ -84,7 +106,9 @@ A difference between two models only means something if it is larger than the ra
 ## Risks, stated up front
 
 - **The control is "more epochs on seen data."** The model already trained on this exact train split for 60 epochs, so more training on it should give **little or no gain**. A flat result is the expected outcome, and the targeted run only counts as better if it beats it by the rule above.
-- **A control that gets worse.** Even at `lr0=0.001`, extra training can disturb a model that is already trained. That would be a real result.
+- **A control that gets worse.** This happened at `lr0=0.001` (Control A). It can happen again at `lr0=0.0001`, and that would be a real result.
+- **Train/serve skew.** Ultralytics selects checkpoints on the padded path and the pipeline serves unpadded input (see above). A new model may look better in its own logs and not in the pipeline.
+- **Beating the control is a low bar.** The control may itself be worse than the original model. The final test comparison is against the original.
 - **The val labels omit small craters.** Training treats an unlabeled crater as "not a crater", so fine-tuning on these labels can teach the model to ignore small ones. Decision C addresses the scoring side of this; it does not change what the model learns.
 - **Colab limits.** The free tier is not guaranteed and sessions can disconnect. Checkpoints are saved every epoch.
 - **Val gets "used up".** Every decision made on val makes it a slightly less independent judge. The cap on runs limits this.
@@ -93,9 +117,9 @@ A difference between two models only means something if it is larger than the ra
 
 1. Decision C: write the rule and its tests, and measure the two scorings (with and without the floor) on val. No training.
 2. Add `--weights` and `--imgsz` options to `collect_detections.py` and the detector.
-3. Set up Colab: dataset download, Secrets token, the explicit optimizer, seeds.
-4. Control A, then Control B. Evaluate the last 5 checkpoints of each for epoch jitter.
-5. Targeted run (`imgsz=960`).
+3. Set up Colab: dataset download, Secrets token, the explicit optimizer, seeds. (Done: `notebooks/finetune.ipynb`.)
+4. First recipe: Control A finished and was scored. Retired (see Decision B).
+5. New recipe, `lr0=0.0001`: the control (seed 0, 640), then the targeted run (seed 0, 960). Evaluate the last 5 checkpoints of each for epoch jitter.
 6. Compare on val by the rule above, with guardrails and by-size and by-terrain tables.
 7. Model versioning: record the model and cutoff with every saved result.
 8. CI check on a fixed small set of val tiles that fails if a model scores below the recorded baseline.
@@ -117,3 +141,6 @@ A difference between two models only means something if it is larger than the ra
 | 2026-12-18 | All model comparisons from now on use `--min-size 20` (the size floor from Decision C), including the paired bootstrap in `scripts/bootstrap_compare.py`. | val |
 | 2026-12-18 | `warmup_bias_lr=0.0` for all runs: with an explicit AdamW the default 0.1 is 100 times `lr0`. A deviation from "everything else default". | Ultralytics source |
 | 2026-12-18 | Training lives in `notebooks/finetune.ipynb` (Colab, saves to Drive, train and val only). `collect_detections.py` names output files after the run folder, so runs cannot overwrite each other. | planning |
+| 2026-12-18 | Comparisons use the pipeline's predict path (640, no padding) through `collect_detections.py`, not `model.val()`. Finding, logged as train/serve skew: Ultralytics validation pads tiles to 672 px; the pipeline does not. `val()` gives about 6,000 more boxes per model, and the original-versus-Control-A F1 gap is -0.049 on the pipeline path and -0.012 on the `val()` path. Details in the plan. | val |
+| 2026-12-18 | **Recipe fix: `lr0` 0.001 to 0.0001, everything else the same** (AdamW, 30 epochs, patience 10, `warmup_bias_lr=0.0`). Reason: the `lr0=0.001` recipe was unstable. Control A's val mAP50 swung from 0.555 to 0.765 between epochs and peaked at epoch 6; Control B (not verified from files) reported the same by the project owner. A fix to a broken recipe, not a sweep. | Control A's per-epoch val curve, after seeing its val F1 below the original's |
+| 2026-12-18 | Runs now: one new control (seed 0, 640) and one targeted (seed 0, 960), both at `lr0=0.0001`, in folders suffixed `_lr0.0001`. The second control seed is dropped, so seed noise is unmeasured. This replaces the "second control seed" and "`lr0=0.001` for all runs" entries above. Control A at `lr0=0.001` is kept as a record. | planning |
