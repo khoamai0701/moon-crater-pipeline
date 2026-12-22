@@ -1,6 +1,6 @@
 # Fine-tuning plan
 
-Status: the first recipe (`lr0=0.001`) was run once, scored, and retired. The new recipe (`lr0=0.0001`) has two runs planned and not yet run. See the decision log.
+Status: the first recipe (`lr0=0.001`) was run once, scored, and retired. Under the new recipe (`lr0=0.0001`) the control (seed 0, 640) has finished and scored level with the original; the targeted run (seed 0, 960) is training. See the decision log.
 
 ## Goal
 
@@ -86,14 +86,24 @@ Estimates, not measurements: roughly 1 to 2 minutes per epoch at 640 on a free C
 A difference between two models only means something if it is larger than the random variation we would see anyway. There are three sources.
 
 1. **Which tiles are in val (sampling noise).** The 450 val tiles are one sample. We use a **paired bootstrap**: draw 450 tiles at random with replacement, compute F1 for both models on that same draw, and take the difference. Repeat 1,000 times. The 2.5th to 97.5th percentile of those differences is the noise interval. Tiles are the unit, because craters within a tile are not independent. Each model's best cutoff is chosen on the full val set first and held fixed in the draws; this is slightly optimistic, equally for both models.
-2. **Which epoch we stop at (epoch jitter).** We evaluate each run's **last 5 epoch checkpoints** on the pipeline path and record the range of F1. Under the retired recipe the per-epoch val mAP50 swung by more than 0.2, so this source can be large.
-3. **Which random seed (seed noise).** With one run per setting, **seed noise is not measured** under the new recipe. The result is stated with that gap, not corrected for it.
+2. **Which epoch we stop at (epoch jitter).** We evaluate each run's **last 5 epoch checkpoints** on the pipeline path and record the range of F1. Under the retired recipe the per-epoch val mAP50 swung by more than 0.2, so this source can be large. **Measured for the new control** (2026-12-21; `epoch25.pt` to `epoch29.pt`, val, pipeline path, 20 px floor): F1 ranges from 0.7009 to 0.7022 at each checkpoint's own best cutoff, a jitter of **0.0013** (0.0007 at the fixed cutoff 0.30). The targeted run's jitter is measured the same way when it finishes.
+3. **Which random seed (seed noise).** With one run per setting, **seed noise at `lr0=0.0001` is unmeasured**: the only two-seed evidence comes from the retired recipe, which is not comparable. Results are stated with that gap, not corrected for it.
 
 **Rule:** the targeted run beats the control only if both hold:
 - the paired-bootstrap interval for (targeted minus control) F1 is entirely above 0, and
 - that difference is larger than the epoch-jitter range (the larger of the two runs' ranges).
 
 The earlier version of this rule also compared against the gap between two control seeds. With the second seed dropped, that part is gone.
+
+## Adoption rule for 960 px
+
+Running at 960 px means processing **2.25 times the pixels per tile**, so a small gain is not worth the extra compute and time. The rule, set before the targeted run's result is seen:
+
+- **Adopt 960 only if its val F1 beats both the original model and the 640 control by at least 0.01.** F1 is measured at each model's own best cutoff, on the pipeline path, with the 20 px floor, with `best.pt` standing for each run.
+- A smaller gain, even a statistically real one, is **reported but not adopted**.
+- This is on top of the rule above: the margin is the practical bar, and the bootstrap interval and the epoch jitter still have to clear zero and 0.0013 respectively. A 0.01 margin is well above both, so in practice the margin is the binding part.
+
+Reference values at the time of writing (val, pipeline path, 20 px floor, each at its own best cutoff): original **0.6995**, 640 control `best.pt` **0.7009**. The targeted run therefore needs an F1 of at least **0.7109**, the stricter of the two bars (0.7095 and 0.7109).
 
 ## Success criteria and guardrails
 
@@ -144,3 +154,5 @@ The earlier version of this rule also compared against the gap between two contr
 | 2026-12-18 | Comparisons use the pipeline's predict path (640, no padding) through `collect_detections.py`, not `model.val()`. Finding, logged as train/serve skew: Ultralytics validation pads tiles to 672 px; the pipeline does not. `val()` gives about 6,000 more boxes per model, and the original-versus-Control-A F1 gap is -0.049 on the pipeline path and -0.012 on the `val()` path. Details in the plan. | val |
 | 2026-12-18 | **Recipe fix: `lr0` 0.001 to 0.0001, everything else the same** (AdamW, 30 epochs, patience 10, `warmup_bias_lr=0.0`). Reason: the `lr0=0.001` recipe was unstable. Control A's val mAP50 swung from 0.555 to 0.765 between epochs and peaked at epoch 6; Control B (not verified from files) reported the same by the project owner. A fix to a broken recipe, not a sweep. | Control A's per-epoch val curve, after seeing its val F1 below the original's |
 | 2026-12-18 | Runs now: one new control (seed 0, 640) and one targeted (seed 0, 960), both at `lr0=0.0001`, in folders suffixed `_lr0.0001`. The second control seed is dropped, so seed noise is unmeasured. This replaces the "second control seed" and "`lr0=0.001` for all runs" entries above. Control A at `lr0=0.001` is kept as a record. | planning |
+| 2026-12-21 | Measured epoch jitter for the new control (`lr0=0.0001`, 640): 0.0013 in F1 over its last 5 epochs (0.0007 at the fixed cutoff 0.30). Seed noise at this learning rate is unmeasured. The new control scored level with the original (F1 0.7009 against 0.6995; bootstrap interval for the difference -0.0012 to +0.0040). | val |
+| 2026-12-21 | **Adoption rule:** switch to 960 px only if its val F1 beats both the original and the 640 control by at least 0.01 (2.25 times the pixels per tile). A smaller gain is reported, not adopted. Set before the targeted run's result was seen. | planning |
