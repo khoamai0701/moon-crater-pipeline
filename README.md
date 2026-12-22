@@ -46,6 +46,16 @@ A claim lasts 5 minutes. If a tile is still `processing` after that, another wor
 
 Tiles are 640 px wide and start every 320 px, so neighbors overlap by half. Each tile owns its middle 320 px, extended to the edge for tiles on the border of the image. A detection is kept only by the tile that owns its center. A crater up to 320 px (32 km) across is therefore whole inside the tile responsible for it.
 
+### Which model made a result
+
+`model.json` says which model is live: the Hugging Face repo and the exact commit, the SHA-256 of the weights file, the image size (640), the cutoff (0.30) and the validation scores it was chosen on. A worker downloads that commit, checks the hash and refuses to start if it differs, before it claims any tile. Every tile it finishes gets a `model_id` such as `c8a2ed55c87b-i640-c0.3` (weights hash, image size and cutoff), saved in the same update that marks the tile `done`. Changing any of the three changes the id. Rows finished before the column existed keep `model_id` NULL, because there is no way to know which model made them. `merge_region.py` stops with an error if a region's tiles come from more than one model.
+
+### The eval gate
+
+`scripts/gate_model.py` compares a candidate model with the live one on the validation split, with the 20 px size floor, and exits 0 for pass, 1 for fail and 2 if it could not run. A candidate passes only if its F1 beats the live model's by at least 0.01, the 95% paired-bootstrap interval of the difference is entirely above 0, and its detections per labeled crater stay between 0.9 and 1.1. Each side is scored at its own best cutoff. The test split is never used.
+
+The gate rejects the two real candidates I tried: the `lr0=0.001` fine-tune (F1 0.651 against 0.700) and the 960 px fine-tune (0.698 against 0.700, no gain). Details are in [docs/finetune_plan.md](docs/finetune_plan.md).
+
 ## Design choices
 
 ### Why Postgres instead of Redis or SQS?
@@ -67,6 +77,8 @@ It is simpler: there is no overlap threshold to choose and no comparing of boxes
 - **Single point of failure:** the Postgres database. Workers recover from crashes; the database does not.
 - **More workers on one laptop were slower:** four containers took 93 s for 450 tiles, against 45 s for one worker run directly. I haven't found the cause; they share the same CPU cores, and Docker on a Mac adds overhead.
 - **One laptop so far:** the database and workers have only run on a single machine.
+- **The gate is only partly checked in CI:** CI has no GPU, no weights and no validation images. It runs the gate's decision and the real bootstrap on committed per-tile counts from the real runs, and it checks `model.json` and the hash check. Whether the live weights really score what `model.json` says needs the weights and the validation tiles, so that runs on my Mac. A `--verify-live` mode that re-scores the live model is not written yet.
+- **Old results have no model id:** the 514 tiles finished before `model_id` existed have it as NULL.
 - **Errors are not retried:** a tile whose processing raises an error is marked `failed` immediately.
 
 ## How to run it
@@ -96,11 +108,14 @@ docker compose up worker --scale worker=4   # or run 4 workers in containers (th
 Measure accuracy, choose a cutoff and run the tests:
 
 ```sh
-.venv/bin/python scripts/evaluate_test.py                 # the test split, at the cutoff in config.py
+.venv/bin/python scripts/evaluate_test.py                 # the test split, at the cutoff in model.json
 .venv/bin/python scripts/collect_detections.py val        # save every detection on the validation split
 .venv/bin/python scripts/threshold_curve.py val           # precision, recall and F1 at each cutoff
+.venv/bin/python scripts/gate_model.py --weights runs/<run>/weights/best.pt --imgsz 640   # candidate against the live model, val only
 .venv/bin/python -m pytest tests
 ```
+
+A database created before `model_id` existed needs the new column once: `docker compose exec -T db psql -U crater -d crater < db/003_add_model_id.sql`. A new database gets it automatically. Rebuild the worker image with `docker compose build worker` after changing `model.json`.
 
 ## License
 

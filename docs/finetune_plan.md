@@ -1,6 +1,6 @@
 # Fine-tuning plan
 
-Status: **fine-tuning is closed (2026-12-21).** The first recipe (`lr0=0.001`) was run once, scored, and retired. Under the new recipe (`lr0=0.0001`) the 640 control scored level with the original, and the 960 run did not meet the adoption rule, so **960 is not adopted**. The model stays the original published model, at 640 px and cutoff 0.30. Test stays sealed. See the decision log.
+Status: **fine-tuning is closed (2026-12-21).** The first recipe (`lr0=0.001`) was run once, scored, and retired. Under the new recipe (`lr0=0.0001`) the 640 control scored level with the original, and the 960 run did not meet the adoption rule, so **960 is not adopted**. The model stays the original published model, at 640 px and cutoff 0.30. Test stays sealed. Model versioning and the eval gate are built (2026-12-22). See the decision log.
 
 ## Goal
 
@@ -152,9 +152,9 @@ Conclusion: the planned runs are used up (the cap is reached). The original mode
 4. First recipe: Control A finished and was scored. Retired (see Decision B).
 5. New recipe, `lr0=0.0001`: the control (seed 0, 640), then the targeted run (seed 0, 960). Evaluate the last 5 checkpoints of each for epoch jitter.
 6. Compare on val by the rule above, with guardrails and by-size and by-terrain tables.
-7. Model versioning: record the model and cutoff with every saved result.
-8. CI check on a fixed small set of val tiles that fails if a model scores below the recorded baseline.
-9. One final comparison on test, then update the README.
+7. Model versioning: record the model and cutoff with every saved result. (Done 2026-12-22: `model.json`, the `model_id` column, workers refuse a wrong weights file.)
+8. CI check that fails if a model scores below the recorded baseline. (Done differently, 2026-12-22: CI has no weights or val images, so it runs the gate's rule and the real bootstrap on committed per-tile counts from the real runs. Scoring real weights is `scripts/gate_model.py`, run on the Mac. **Future work:** `--verify-live`, which re-scores the live model and fails if val F1 drifts from `model.json`.)
+9. ~~One final comparison on test.~~ Not run: no candidate beat the original, so there is nothing to compare. Test stays sealed.
 
 ## Decision log
 
@@ -179,3 +179,5 @@ Conclusion: the planned runs are used up (the cap is reached). The original mode
 | 2026-12-21 | **Adoption rule:** switch to 960 px only if its val F1 beats both the original and the 640 control by at least 0.01 (2.25 times the pixels per tile). A smaller gain is reported, not adopted. Set before the targeted run's result was seen. | planning |
 | 2026-12-21 | **Result: 960 px not adopted.** Targeted 960 `best.pt` val F1 0.6979 against the bar of 0.7109 (original 0.6995, 640 control 0.7009). Applied as written. Original at 960 untrained scored 0.6933; recall for 20 to 40 px craters did not improve. 960 costs 1.84 times the time per tile. | val |
 | 2026-12-21 | **Fine-tuning is closed.** Keep the original model at 640 px and cutoff 0.30. Experiment cap reached. Test stays sealed; no old-versus-new test comparison is run because no candidate beat the original. The cutoff differences between models are a precision/recall tradeoff, not a model improvement. | val |
+| 2026-12-22 | **Model versioning.** `model.json` is the single record of the live model: source, pinned commit, weights SHA-256, image size, cutoff and val scores. Results carry `model_id` = weights hash, image size and cutoff, in a nullable column written in the same UPDATE that marks the tile done; old rows stay NULL, not guessed. Workers check the hash before claiming; `merge_region.py` refuses mixed model ids. | planning |
+| 2026-12-22 | **Eval gate** (`model_gate.py`, `scripts/gate_model.py`): pass only if F1 beats the live model by at least 0.01, the 95% paired-bootstrap interval is entirely above 0, and detections per labeled crater are within 0.9 to 1.1. Each side at its own best cutoff, 20 px floor, val only. The `lr0=0.001` run and the 960 run are rejected by it ("no gain"). Per-size and per-terrain guardrails are not checked, because the fixtures hold per-tile counts only. | val |

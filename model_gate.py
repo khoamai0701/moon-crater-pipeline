@@ -62,6 +62,19 @@ def scores_from_counts(counts: np.ndarray) -> Scores:
     return Scores(f1=float(f1_from_totals(counts.sum(axis=0))), detections_per_label=float(detections / labels))
 
 
+CUTOFF_GRID = [round(0.05 * step, 2) for step in range(1, 19)]  # 0.05 to 0.90
+TIE_WINDOW = 0.002  # cutoffs this close to the best F1 count as tied (docs/finetune_plan.md)
+
+
+def pick_best_cutoff(counts_by_cutoff: dict[float, np.ndarray]) -> float:
+    """A model's own best cutoff: the highest F1; among cutoffs within 0.002 of it,
+    the one whose detections per labeled crater is closest to 1."""
+    scores = {cutoff: scores_from_counts(counts) for cutoff, counts in counts_by_cutoff.items()}
+    best_f1 = max(score.f1 for score in scores.values())
+    tied = [cutoff for cutoff, score in scores.items() if best_f1 - score.f1 <= TIE_WINDOW]
+    return min(tied, key=lambda cutoff: abs(scores[cutoff].detections_per_label - 1))
+
+
 def decide(
     candidate: Scores,
     live: Scores,

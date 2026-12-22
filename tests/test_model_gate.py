@@ -171,3 +171,23 @@ def test_a_made_up_candidate_with_a_good_f1_that_breaks_the_guardrail_fails():
     assert report.candidate.f1 - report.live.f1 > 0.02   # the F1 really is good
     assert not report.verdict.passed
     assert "guardrail" in report.verdict.reason
+
+
+# ---- a model's own best cutoff -----------------------------------------------------------------
+
+def one_tile(hits: int, detections: int, labels: int) -> np.ndarray:
+    return np.array([[hits, detections, labels]])
+
+
+def test_the_best_cutoff_is_the_one_with_the_highest_f1():
+    by_cutoff = {0.2: one_tile(60, 100, 100), 0.3: one_tile(70, 100, 100), 0.4: one_tile(50, 60, 100)}
+    assert model_gate.pick_best_cutoff(by_cutoff) == 0.3
+
+
+def test_among_cutoffs_within_0_002_of_the_best_the_one_nearest_one_detection_per_label_wins():
+    # F1 0.7000 at 0.2 (ratio 1.2), 0.6990 at 0.3 (ratio 1.0): tied, so 0.3 wins on the ratio.
+    by_cutoff = {0.2: one_tile(770, 1200, 1000), 0.3: one_tile(699, 1000, 1000), 0.4: one_tile(500, 600, 1000)}
+    assert model_gate.pick_best_cutoff(by_cutoff) == 0.3
+    # Not tied (0.01 apart): the higher F1 wins even though its ratio is worse.
+    by_cutoff = {0.2: one_tile(770, 1200, 1000), 0.3: one_tile(690, 1000, 1000)}
+    assert model_gate.pick_best_cutoff(by_cutoff) == 0.2
