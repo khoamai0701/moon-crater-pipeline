@@ -40,7 +40,7 @@ Each tile is a row in a Postgres table, marked `pending`, `processing`, `done` o
 
 ### Crash recovery
 
-A claim lasts 5 minutes. If a tile is still `processing` after that, another worker may claim it, up to 3 attempts in total, after which it is marked `failed`. A slow worker might finish after losing its claim, so a result is saved only if `claimed_by` still names that worker.
+A claim lasts 5 minutes. If a tile is still `processing` after that, another worker may claim it, up to 3 attempts in total, after which it is marked `failed`. A worker with nothing to claim keeps waiting while any tile is unfinished, so someone is there to pick up a dead worker's tile. A slow worker might finish after losing its claim, so a result is saved only if `claimed_by` still names that worker.
 
 ### Removing duplicates at tile edges
 

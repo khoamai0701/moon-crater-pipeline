@@ -5,6 +5,7 @@ import argparse
 import os
 import socket
 import sys
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -22,6 +23,7 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://crater:crater@127.0.
 LOCAL_DATA_DIR = Path(__file__).resolve().parent.parent / "data"  # region tiles
 LEASE_SECONDS = 300  # a claim older than this is treated as abandoned
 MAX_ATTEMPTS = 3     # claims a tile gets before it is given up on
+WAIT_SECONDS = 5     # pause between checks while other workers finish their tiles
 
 # The live model, from model.json. MODEL_ID goes into every result this worker saves.
 LIVE = load_live_model()
@@ -83,6 +85,16 @@ def find_craters(image_file: Path, weights: str) -> list[dict]:
     ]
 
 
+def should_quit(conn: psycopg.Connection) -> bool:
+    """Called when there was nothing to claim: True if no tile can still need a worker."""
+    # 'pending' counts too: a claim that is not committed yet still looks pending.
+    count = conn.execute(
+        "SELECT count(*) FROM tiles WHERE status IN ('pending', 'processing')"
+    ).fetchone()[0]
+
+    return count == 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limit", type=int, help="stop after this many tiles")
@@ -111,11 +123,21 @@ def main() -> None:
             "lease_seconds": LEASE_SECONDS,
             "max_attempts": MAX_ATTEMPTS,
         }
+        waiting = False
         while args.limit is None or processed < args.limit:
             conn.execute(EXPIRE_SQL, params)
             row = conn.execute(CLAIM_SQL, params).fetchone()
             if row is None:
-                break  # nothing left to claim
+                if should_quit(conn):
+                    break
+                # Another worker still holds a tile. If it dies, its lease runs out and
+                # the claim above picks the tile up.
+                if not waiting:
+                    print("nothing to claim, waiting for other workers to finish", flush=True)
+                    waiting = True
+                time.sleep(WAIT_SECONDS)
+                continue
+            waiting = False
 
             tile_id, image_path, source_image = row
             # Region tiles are local files; the others are in the dataset download.
