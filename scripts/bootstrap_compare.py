@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT))
 from config import CONFIDENCE_CUTOFF
 from detection_types import Detection
 from matching import match_detections
+from scoring import f1_from_totals, paired_bootstrap
 from size_floor import passes_size_floor
 
 IOU_THRESHOLD = 0.5
@@ -51,13 +52,6 @@ def tile_counts(tile: dict, cutoff: float, min_size: float | None) -> tuple[int,
     kept = [d for d in detections if d.confidence >= cutoff]
     report = match_detections(kept, truth, IOU_THRESHOLD)
     return len(report.hits), len(kept), len(truth)
-
-
-def f1_from_totals(totals: np.ndarray) -> np.ndarray:
-    """F1 from summed counts. Precision = hits/detections and recall = hits/labels,
-    so F1 = 2PR/(P+R) simplifies to 2*hits / (detections + labels)."""
-    hits, detections, labels = totals[..., 0], totals[..., 1], totals[..., 2]
-    return 2 * hits / (detections + labels)
 
 
 def main() -> None:
@@ -86,15 +80,9 @@ def main() -> None:
     f1_a, f1_b = f1_from_totals(counts_a.sum(axis=0)), f1_from_totals(counts_b.sum(axis=0))
     observed = f1_b - f1_a
 
-    # Step 4: the paired draw. One set of tile numbers is used for BOTH sides, which is what
-    # makes it "paired": a hard tile is hard for both, so its difficulty cancels in the difference.
-    rng = np.random.default_rng(args.seed)
+    # Step 4 and 5: the paired draw (see scoring.paired_bootstrap), then F1 per draw.
     n_tiles = len(names)
-    draws = rng.integers(0, n_tiles, size=(args.resamples, n_tiles))  # tiles with replacement
-
-    # Step 5: re-add the per-tile counts for each draw, then turn them into F1 per draw.
-    f1_a_draws = f1_from_totals(counts_a[draws].sum(axis=1))
-    f1_b_draws = f1_from_totals(counts_b[draws].sum(axis=1))
+    f1_a_draws, f1_b_draws = paired_bootstrap(counts_a, counts_b, args.resamples, args.seed)
     diffs = f1_b_draws - f1_a_draws
 
     # Step 6: the middle 95% of the differences is the noise interval.
