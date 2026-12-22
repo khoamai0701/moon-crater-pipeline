@@ -1,6 +1,6 @@
 # Fine-tuning plan
 
-Status: the first recipe (`lr0=0.001`) was run once, scored, and retired. Under the new recipe (`lr0=0.0001`) the control (seed 0, 640) has finished and scored level with the original; the targeted run (seed 0, 960) is training. See the decision log.
+Status: **fine-tuning is closed (2026-12-21).** The first recipe (`lr0=0.001`) was run once, scored, and retired. Under the new recipe (`lr0=0.0001`) the 640 control scored level with the original, and the 960 run did not meet the adoption rule, so **960 is not adopted**. The model stays the original published model, at 640 px and cutoff 0.30. Test stays sealed. See the decision log.
 
 ## Goal
 
@@ -105,6 +105,27 @@ Running at 960 px means processing **2.25 times the pixels per tile**, so a smal
 
 Reference values at the time of writing (val, pipeline path, 20 px floor, each at its own best cutoff): original **0.6995**, 640 control `best.pt` **0.7009**. The targeted run therefore needs an F1 of at least **0.7109**, the stricter of the two bars (0.7095 and 0.7109).
 
+## Result of the 960 px run (2026-12-21)
+
+All numbers: val, pipeline path, 20 px floor, one seed per run. The 960 run's files were checked first: all 32 checkpoints say `imgsz 960`, `lr0 0.0001`, `seed 0`, and each stored epoch matches its file name. `best.pt` is the same weights as `epoch26.pt` (CSV epoch 27).
+
+| Model | Own best cutoff | F1 | Precision | Recall | Detections / labeled | F1 at 0.30 |
+|---|---|---|---|---|---|---|
+| Original, 640 | 0.30 | 0.6995 | 0.718 | 0.682 | 0.95 | 0.6995 |
+| Original, 960 (untrained) | 0.30 | 0.6933 | 0.715 | 0.673 | 0.94 | 0.6933 |
+| 640 control (`lr0=0.0001`) | 0.25 | 0.7009 | 0.688 | 0.715 | 1.04 | 0.7022 |
+| **Targeted, 960 (`lr0=0.0001`)** | 0.25 | **0.6979** | 0.704 | 0.692 | 0.98 | 0.6969 |
+
+- **Adoption rule: not met.** The bar was 0.7109 and `best.pt` scored 0.6979, short by 0.0130. The best of the last five epochs (0.6990) is short by 0.0119. Epoch jitter at 960 is 0.0014 at each checkpoint's own best cutoff (0.0033 at 0.30).
+- **Targeted minus original:** -0.0017 [-0.0054, +0.0019] at own best cutoffs; -0.0027 [-0.0063, +0.0009] at 0.30.
+- **Targeted minus 640 control:** -0.0030 [-0.0066, +0.0005] at own best cutoffs; -0.0053 [-0.0089, -0.0019] at 0.30.
+- **Image size alone hurts the untrained model:** original at 960 minus original at 640 is -0.0062 [-0.0101, -0.0026]. Training at 960 gives back +0.0046 [+0.0013, +0.0076] over the untrained 960 model, which only returns it to about the 640 level.
+- **Small craters:** recall for labeled craters of 20 to 40 px, each at its own best cutoff, is 0.672 (original), 0.704 (640 control) and 0.677 (960). The 960 run does not find more small craters. The control's higher number comes with its lower cutoff, which finds more of everything and costs precision (0.688 against 0.718). At the fixed 0.30 the order is 0.672, 0.667 and 0.638. The cutoff is a precision/recall tradeoff, not an improvement in the model.
+- **Speed** (the project owner's Mac, CPU, 100 val tiles): 0.091 s per tile at 640, 0.168 s at 960, 1.84 times as long.
+- **Limits:** one seed per run, and seed noise at this learning rate is unmeasured. The data show no gain from 960, not that 960 is worse.
+
+Conclusion: the planned runs are used up (the cap is reached). The original model at 640 and cutoff 0.30 stays. The 640 control is level with the original (+0.0014, interval includes 0), so there is no new model to take to the final test comparison, and **test stays sealed**.
+
 ## Success criteria and guardrails
 
 - **All scoring** goes through `collect_detections.py` and `bootstrap_compare.py` with `--min-size 20`, on the pipeline path. Never `model.val()`.
@@ -156,3 +177,5 @@ Reference values at the time of writing (val, pipeline path, 20 px floor, each a
 | 2026-12-18 | Runs now: one new control (seed 0, 640) and one targeted (seed 0, 960), both at `lr0=0.0001`, in folders suffixed `_lr0.0001`. The second control seed is dropped, so seed noise is unmeasured. This replaces the "second control seed" and "`lr0=0.001` for all runs" entries above. Control A at `lr0=0.001` is kept as a record. | planning |
 | 2026-12-21 | Measured epoch jitter for the new control (`lr0=0.0001`, 640): 0.0013 in F1 over its last 5 epochs (0.0007 at the fixed cutoff 0.30). Seed noise at this learning rate is unmeasured. The new control scored level with the original (F1 0.7009 against 0.6995; bootstrap interval for the difference -0.0012 to +0.0040). | val |
 | 2026-12-21 | **Adoption rule:** switch to 960 px only if its val F1 beats both the original and the 640 control by at least 0.01 (2.25 times the pixels per tile). A smaller gain is reported, not adopted. Set before the targeted run's result was seen. | planning |
+| 2026-12-21 | **Result: 960 px not adopted.** Targeted 960 `best.pt` val F1 0.6979 against the bar of 0.7109 (original 0.6995, 640 control 0.7009). Applied as written. Original at 960 untrained scored 0.6933; recall for 20 to 40 px craters did not improve. 960 costs 1.84 times the time per tile. | val |
+| 2026-12-21 | **Fine-tuning is closed.** Keep the original model at 640 px and cutoff 0.30. Experiment cap reached. Test stays sealed; no old-versus-new test comparison is run because no candidate beat the original. The cutoff differences between models are a precision/recall tradeoff, not a model improvement. | val |
