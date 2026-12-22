@@ -1,3 +1,6 @@
+import pytest
+
+import merging
 from merging import STRIDE, TILE, to_region_box
 
 SIZE = 2880
@@ -40,3 +43,22 @@ def test_every_point_has_exactly_one_owner():
             and to_region_box(box_at(point - x, point - y), x, y, SIZE) is not None
         ]
         assert len(owners) == 1, (point, owners)
+
+
+def test_one_model_across_all_tiles_is_fine():
+    assert merging.single_model_id(["m1", "m1", "m1"]) == "m1"
+
+
+def test_tiles_from_two_models_are_refused_and_the_message_names_both():
+    with pytest.raises(merging.MixedModels) as error:
+        merging.single_model_id(["m1", "m1", "m2"])
+    assert "m1: 2 tiles" in str(error.value) and "m2: 1 tiles" in str(error.value)
+
+
+def test_an_unrecorded_tile_is_not_assumed_to_match_a_recorded_one():
+    with pytest.raises(merging.MixedModels):
+        merging.single_model_id([None, "m1"])
+
+
+def test_tiles_that_all_predate_model_ids_are_allowed_and_reported_as_unknown():
+    assert merging.single_model_id([None, None]) is None

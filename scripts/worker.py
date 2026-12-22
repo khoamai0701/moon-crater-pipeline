@@ -15,13 +15,17 @@ from psycopg.types.json import Jsonb
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from detection import detect
+from live_model import WeightsMismatch, fetch_weights, load_live_model, model_id
 
 DATASET_REPO = "mvdelibas/ay-krater-lro-wac-robbins-v1"
-MODEL_REPO = "mvdelibas/ay-krater-lro-wac-yolo11s-v1"
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://crater:crater@127.0.0.1:5433/crater")
 LOCAL_DATA_DIR = Path(__file__).resolve().parent.parent / "data"  # region tiles
 LEASE_SECONDS = 300  # a claim older than this is treated as abandoned
 MAX_ATTEMPTS = 3     # claims a tile gets before it is given up on
+
+# The live model, from model.json. MODEL_ID goes into every result this worker saves.
+LIVE = load_live_model()
+MODEL_ID = model_id(LIVE)
 
 CLAIM_SQL = """
     UPDATE tiles
@@ -46,7 +50,7 @@ EXPIRE_SQL = """
 
 DONE_SQL = """
     UPDATE tiles
-    SET status = 'done', result = %(result)s, last_error = NULL, finished_at = now()
+    SET status = 'done', result = %(result)s, model_id = %(model_id)s, last_error = NULL, finished_at = now()
     WHERE id = %(id)s AND claimed_by = %(worker_id)s
 """
 
@@ -67,15 +71,15 @@ def dataset_dir() -> Path:
 
 @lru_cache(maxsize=1)
 def weights_path() -> str:
-    """The model file, downloaded the first time a tile needs it."""
-    return hf_hub_download(MODEL_REPO, "ay_krater_yolo11s.pt")
+    """The pinned model file, downloaded once and checked against the hash in model.json."""
+    return fetch_weights(LIVE, download=hf_hub_download)
 
 
 def find_craters(image_file: Path, weights: str) -> list[dict]:
     """Detections as plain dicts, ready to be stored as JSON."""
     return [
         {"xyxy": list(d.xyxy), "confidence": d.confidence}
-        for d in detect(str(image_file), weights)
+        for d in detect(str(image_file), weights, imgsz=LIVE.imgsz, conf=LIVE.cutoff)
     ]
 
 
@@ -88,6 +92,13 @@ def main() -> None:
         raise SystemExit("CLAIM_SQL is empty: write it first")
     if not EXPIRE_SQL.strip():
         raise SystemExit("EXPIRE_SQL is empty: write it first")
+
+    # Check the model before claiming anything. A wrong file found later would fail every
+    # tile and use up its attempts.
+    try:
+        weights = weights_path()
+    except WeightsMismatch as error:
+        raise SystemExit(f"refusing to start: {error}")
 
     worker_id = f"{socket.gethostname()}:{os.getpid()}"
     processed = 0
@@ -110,12 +121,12 @@ def main() -> None:
             # Region tiles are local files; the others are in the dataset download.
             root = LOCAL_DATA_DIR if source_image else dataset_dir()
             try:
-                craters = find_craters(root / image_path, weights_path())
+                craters = find_craters(root / image_path, weights)
             except Exception as error:
                 sql, values = FAILED_SQL, {"error": repr(error)}
                 message = f"failed: {error!r}"
             else:
-                sql, values = DONE_SQL, {"result": Jsonb(craters)}
+                sql, values = DONE_SQL, {"result": Jsonb(craters), "model_id": MODEL_ID}
                 message = f"{len(craters)} craters"
             saved = conn.execute(sql, {**params, **values, "id": tile_id}).rowcount
             if not saved:

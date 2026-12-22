@@ -13,8 +13,9 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
     && pip install --no-cache-dir -r requirements.txt
 
-# Only what the worker needs.
-COPY config.py detection.py detection_types.py ./
+# Only what the worker needs. model.json says which model is live; without it the worker
+# cannot import config.
+COPY config.py detection.py detection_types.py live_model.py model.json ./
 COPY scripts/worker.py scripts/
 
 CMD ["python", "scripts/worker.py"]

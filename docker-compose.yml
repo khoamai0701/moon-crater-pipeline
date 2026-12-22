@@ -17,6 +17,7 @@ services:
       # Run once, on an empty database, in file-name order.
       - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
       - ./db/002_add_offsets.sql:/docker-entrypoint-initdb.d/02-offsets.sql:ro
+      - ./db/003_add_model_id.sql:/docker-entrypoint-initdb.d/03-model-id.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U crater -d crater"]
       interval: 2s

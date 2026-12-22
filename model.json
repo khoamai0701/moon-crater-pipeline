@@ -1,0 +1,23 @@
+{
+  "source": {
+    "repo": "mvdelibas/ay-krater-lro-wac-yolo11s-v1",
+    "file": "ay_krater_yolo11s.pt",
+    "revision": "b3d27d12c87af3b5b90819b6871d1ad7b8c0acdc"
+  },
+  "sha256": "c8a2ed55c87b74e8dee0ba6d5ee07593e0c28dc35128a84e761a3efa3b7bd239",
+  "imgsz": 640,
+  "cutoff": 0.3,
+  "val": {
+    "split": "val",
+    "min_size_px": 20,
+    "measured": "2026-12-21",
+    "tiles": 450,
+    "hits": 12263,
+    "detections": 17086,
+    "labels": 17974,
+    "f1": 0.6995,
+    "precision": 0.7177,
+    "recall": 0.6823,
+    "detections_per_label": 0.951
+  }
+}

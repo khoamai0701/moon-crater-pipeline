@@ -12,14 +12,15 @@ import psycopg
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# Runs the real worker loop, with the downloads and the model replaced.
+# Runs the real worker loop, with the downloads and the model replaced
+# (the model file's hash check has its own test).
 # argv[1] is how many seconds "detection" takes.
 FAKE_WORKER = """
 import sys, time, worker
 worker.snapshot_download = lambda *a, **k: "."
-worker.hf_hub_download = lambda *a, **k: "no-weights"
+worker.weights_path = lambda: "no-weights"
 seconds = float(sys.argv[1])
-worker.find_craters = lambda *a: time.sleep(seconds) or []
+worker.find_craters = lambda *a, **k: time.sleep(seconds) or []
 sys.argv = ["worker.py"]
 worker.main()
 """
