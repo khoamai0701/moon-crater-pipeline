@@ -89,7 +89,7 @@ Needs Python 3 and Docker.
 git clone https://github.com/khoamai0701/moon-crater-pipeline.git
 cd moon-crater-pipeline
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install -r requirements.txt -c constraints.txt   # constraints.txt pins the exact versions
 
 docker compose up -d --wait db    # the tiles table is created the first time it starts
 ```
@@ -116,6 +116,8 @@ Measure accuracy, choose a cutoff and run the tests:
 ```
 
 A database created before `model_id` existed needs the new column once: `docker compose exec -T db psql -U crater -d crater < db/003_add_model_id.sql`. A new database gets it automatically. Rebuild the worker image with `docker compose build worker` after changing `model.json`.
+
+To read tiles from S3 instead of local files, set `TILES_BUCKET` to the bucket's name. A tile's key in the bucket is its `image_path`. A temporary download error gets 3 tries. On an Apple Silicon Mac, build an image for Intel machines with `docker buildx build --platform linux/amd64 --load -t moon-pipeline-worker:amd64 .`.
 
 ## License
 

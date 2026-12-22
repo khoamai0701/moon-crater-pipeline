@@ -1,4 +1,4 @@
-FROM python:3.13-slim
+FROM python:3.13.18-slim
 
 # OpenCV (pulled in by ultralytics) needs these system libraries.
 RUN apt-get update \
@@ -7,15 +7,15 @@ RUN apt-get update \
 
 WORKDIR /app
 
-# Packages first: this layer is rebuilt only when requirements.txt changes.
+# Packages first: this layer is rebuilt only when these two files change.
 # The CPU build of PyTorch is far smaller than the default one.
-COPY requirements.txt .
-RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
-    && pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt constraints.txt ./
+RUN pip install --no-cache-dir torch torchvision -c constraints.txt --index-url https://download.pytorch.org/whl/cpu \
+    && pip install --no-cache-dir -r requirements.txt -c constraints.txt
 
 # Only what the worker needs. model.json says which model is live; without it the worker
 # cannot import config.
-COPY config.py detection.py detection_types.py live_model.py model.json ./
+COPY config.py detection.py detection_types.py live_model.py model.json tile_source.py ./
 COPY scripts/worker.py scripts/
 
 CMD ["python", "scripts/worker.py"]

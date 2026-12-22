@@ -4,3 +4,4 @@ datasets
 pytest
 psycopg[binary]
 certifi
+boto3

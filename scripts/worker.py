@@ -6,10 +6,13 @@ import os
 import socket
 import sys
 import time
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
+from typing import Iterator
 
 import psycopg
+from botocore.exceptions import BotoCoreError, ClientError
 from huggingface_hub import hf_hub_download, snapshot_download
 from psycopg.types.json import Jsonb
 
@@ -17,10 +20,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from detection import detect
 from live_model import WeightsMismatch, fetch_weights, load_live_model, model_id
+from tile_source import check_bucket, s3_client, s3_tile
 
 DATASET_REPO = "mvdelibas/ay-krater-lro-wac-robbins-v1"
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://crater:crater@127.0.0.1:5433/crater")
 LOCAL_DATA_DIR = Path(__file__).resolve().parent.parent / "data"  # region tiles
+TILES_BUCKET = os.environ.get("TILES_BUCKET")  # if set, every tile is read from this S3 bucket
 LEASE_SECONDS = 300  # a claim older than this is treated as abandoned
 MAX_ATTEMPTS = 3     # claims a tile gets before it is given up on
 WAIT_SECONDS = 5     # pause between checks while other workers finish their tiles
@@ -77,6 +82,18 @@ def weights_path() -> str:
     return fetch_weights(LIVE, download=hf_hub_download)
 
 
+@contextmanager
+def open_tile(image_path: str, source_image: str | None, s3) -> Iterator[Path]:
+    """The tile's image as a local file, downloaded first if tiles are in S3."""
+    if s3 is not None:
+        with s3_tile(s3, TILES_BUCKET, image_path) as file:
+            yield file
+    else:
+        # Region tiles are local files; the others are in the dataset download.
+        root = LOCAL_DATA_DIR if source_image else dataset_dir()
+        yield root / image_path
+
+
 def find_craters(image_file: Path, weights: str) -> list[dict]:
     """Detections as plain dicts, ready to be stored as JSON."""
     return [
@@ -112,6 +129,14 @@ def main() -> None:
     except WeightsMismatch as error:
         raise SystemExit(f"refusing to start: {error}")
 
+    # Same reason: without access to the bucket, every tile would fail.
+    s3 = s3_client() if TILES_BUCKET else None
+    if s3 is not None:
+        try:
+            check_bucket(s3, TILES_BUCKET)
+        except (BotoCoreError, ClientError) as error:
+            raise SystemExit(f"refusing to start: cannot use bucket {TILES_BUCKET}: {error}")
+
     worker_id = f"{socket.gethostname()}:{os.getpid()}"
     processed = 0
 
@@ -140,10 +165,9 @@ def main() -> None:
             waiting = False
 
             tile_id, image_path, source_image = row
-            # Region tiles are local files; the others are in the dataset download.
-            root = LOCAL_DATA_DIR if source_image else dataset_dir()
             try:
-                craters = find_craters(root / image_path, weights)
+                with open_tile(image_path, source_image, s3) as image_file:
+                    craters = find_craters(image_file, weights)
             except Exception as error:
                 sql, values = FAILED_SQL, {"error": repr(error)}
                 message = f"failed: {error!r}"
