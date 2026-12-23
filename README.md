@@ -56,6 +56,39 @@ Tiles are 640 px wide and start every 320 px, so neighbors overlap by half. Each
 
 The gate rejects the two real candidates I tried: the `lr0=0.001` fine-tune (F1 0.651 against 0.700) and the 960 px fine-tune (0.698 against 0.700, no gain). Details are in [docs/finetune_plan.md](docs/finetune_plan.md).
 
+## Results on AWS
+
+On 2026-12-23 the pipeline ran on separate rented machines in one AWS region: Postgres on a `t3.small`, and each worker on its own `c7i-flex.large` (2 vCPUs, Intel, no GPU), reading tiles from S3.
+
+### More workers, less time
+
+The 450 test tiles, three runs each, in seconds from the first claim to the last save:
+
+| Workers | Run 1 | Run 2 | Run 3 | Average | Speedup |
+|---|---|---|---|---|---|
+| 1 | 119.6 | 109.6 | 109.1 | 112.8 | 1.0× |
+| 2 | 58.2 | 57.0 | 56.0 | 57.1 | 2.0× |
+| 4 | 27.3 | 27.3 | 27.2 | 27.3 | 4.1× |
+
+All nine runs found the same 17,886 crater detections, and no tile was processed twice.
+
+These runs used `bench_worker.py`, a small wrapper that starts the normal `worker.py` with two differences: it loads the model before the clock starts, and it looks for new tiles every 0.2 s instead of every 5 s. Startup time is therefore not included. The machines were not equally fast, and a single machine did all the one-worker runs, which is the likely reason the speedup is slightly above 4.
+
+### Losing a machine mid-run
+
+With four workers running the normal `worker.py`, one was killed while it held a tile, and its machine was deleted. To be sure it died holding a tile, the worker was **frozen first** (`docker pause`), its row was checked, and it was then killed with `kill -9` while still frozen.
+
+| Tile 118 | Before the kill | At the end |
+|---|---|---|
+| status | `processing` | `done` |
+| claimed by | worker-1 | worker-4 |
+| attempts | 1 | 2 |
+| result saved | no | yes |
+
+Worker-4 took the tile over 5 minutes 3 seconds after worker-1 had claimed it: the 5-minute lease, plus the wait until the next check. The other 449 tiles were already done, and the idle workers had stayed alive for this one. The run ended with all 450 tiles done and the same 17,886 crater detections.
+
+The commands, scripts and full results are in [docs/aws_plan.md](docs/aws_plan.md).
+
 ## Design choices
 
 ### Why Postgres instead of Redis or SQS?
@@ -75,8 +108,8 @@ It is simpler: there is no overlap threshold to choose and no comparing of boxes
 - **Boundary wobble:** two tiles can place the same center on opposite sides of an ownership line, which duplicates the crater or drops it. In the region above, no two kept boxes overlap at IoU ≥ 0.5; dropped craters have not been measured.
 - **Weaker on large craters:** on the test set, recall for craters 160 px and larger is 0.689, against 0.734 overall, and several large worn craters have no box in the image above. The dataset has no labels above 300 px (30 km).
 - **Single point of failure:** the Postgres database. Workers recover from crashes; the database does not.
-- **More workers on one laptop were slower:** four containers took 93 s for 450 tiles, against 45 s for one worker run directly. I haven't found the cause; they share the same CPU cores, and Docker on a Mac adds overhead.
-- **One laptop so far:** the database and workers have only run on a single machine.
+- **More workers on one laptop were slower:** four containers took 93 s for 450 tiles, against 45 s for one worker run directly. I haven't found the cause; they share the same CPU cores, and Docker on a Mac adds overhead. On separate machines, more workers were faster.
+- **Small AWS runs so far:** the largest had four workers and 450 tiles, about half a minute of work.
 - **The gate is only partly checked in CI:** CI has no GPU, no weights and no validation images. It runs the gate's decision and the real bootstrap on committed per-tile counts from the real runs, and it checks `model.json` and the hash check. Whether the live weights really score what `model.json` says needs the weights and the validation tiles, so that runs on my Mac. A `--verify-live` mode that re-scores the live model is not written yet.
 - **Old results have no model id:** the 514 tiles finished before `model_id` existed have it as NULL.
 - **Errors are not retried:** a tile whose processing raises an error is marked `failed` immediately.

@@ -1,6 +1,6 @@
 # AWS plan
 
-Status: **step 1 passed (2026-12-23), step 2 is next.** No machine is running. The bucket, worker image, password, role and firewall are kept for step 2. Goal: run the pipeline on several real machines, prove that it survives losing one, then process the whole Moon between 45°S and 45°N.
+Status: **steps 1, 2 and 3 passed (2026-12-23), step 4 is next.** No machine is running and the firewall has no open port. The bucket, worker image, password and role are kept. Goal: run the pipeline on several real machines, prove that it survives losing one, then process the whole Moon between 45°S and 45°N.
 
 ## Decisions (2026-12-22)
 
@@ -444,9 +444,42 @@ aws ec2 describe-volumes --query "Volumes[].VolumeId"    # must print []
 
 **To remove everything instead:** F3, then the undo commands for C3, C2, C1, B3 and B1, then `aws logout --profile moon`.
 
+## Step 2 results (2026-12-23)
+
+**Passed.** One `t3.small` ran Postgres; each worker had its own `c7i-flex.large`. Seconds for 450 tiles, from the first claim to the last save:
+
+| Workers | Run 1 | Run 2 | Run 3 | Average | Speedup |
+|---|---|---|---|---|---|
+| 1 | 119.59 | 109.63 | 109.05 | 112.8 | 1.0 |
+| 2 | 58.21 | 57.03 | 56.04 | 57.1 | 2.0 |
+| 4 | 27.33 | 27.25 | 27.19 | 27.3 | 4.1 |
+
+- **Every run:** 450 done, 0 failed, every tile claimed once, 17,886 crater detections, the same fingerprint. Each tile's count also matches the Mac's saved result at 0.30. No run was skipped or repeated.
+- **How to read it:** the runs used `bench_worker.py` (below), so loading the model is not included. The machines were not equally fast: with four workers the tiles split about 130, 114, 106 and 101. One machine did all the single-worker runs, which is the likely reason the speedup is slightly above 4.
+- **Step 4 estimate:** about 26,200 tiles at the four-worker speed is about 27 minutes.
+
+## Step 3 results (2026-12-23)
+
+**Passed.** Four workers ran the normal `worker.py`. Worker-1 was frozen with `docker pause` while it held a tile, killed with `kill -9` while still frozen, and its machine was deleted without a normal shutdown.
+
+| Tile 118 (`lay_test_0117.jpg`) | Before the kill | At the end |
+|---|---|---|
+| status | `processing` | `done` |
+| claimed_by | `worker-1:1` | `worker-4:1` |
+| attempts | 1 | 2 |
+| claimed at (UTC) | 23:07:25 | 23:12:28 |
+| result saved | no | yes |
+
+- **Takeover:** 5 minutes 3 seconds after the first claim. The lease is 5 minutes and idle workers look every 5 seconds.
+- **While it was stuck:** 449 done, 1 `processing`. The three survivors waited, then quit with exit code 0 once all 450 were done.
+- **Nothing lost:** 450 done, 449 claimed once and 1 twice, 17,886 crater detections, the same fingerprint as in step 2.
+- **One change from the commands below:** `victim.sh` was sent in two parts, freeze and then kill, to read the row in between. The second part checked again that worker-1 still held a tile before killing it.
+- **Cost of steps 2 and 3:** the machines ran for about 32 minutes, roughly $0.20 (an estimate, not from the bill).
+- **Afterwards:** the backup was test-loaded, then all five machines and their disks were deleted and checked, and the firewall rule was removed.
+
 ## Step 2 commands
 
-**Status: written, none run yet.** Goal: the same 450 test tiles with 1, 2 and 4 worker machines, 3 runs each, to see how much faster more machines are.
+**Status: done on 2026-12-23, results above.** Goal: the same 450 test tiles with 1, 2 and 4 worker machines, 3 runs each, to see how much faster more machines are.
 
 ### How the timing stays fair
 
@@ -455,7 +488,7 @@ One worker needs only about 3 minutes for 450 tiles, so startup time would spoil
 - **Everyone is ready first.** Each worker downloads the model, loads it and runs one practice tile before it connects to the database. The timing script refuses to start until exactly the expected number of workers are connected.
 - **All 450 tiles are released at the same moment.** Until then a "gate" row, which is always `processing`, keeps idle workers waiting instead of quitting.
 - **The clock** runs from the first claim to the last save, using the database's own time. Workers look for tiles 5 times a second here, so they start within about 0.2 s of each other.
-- **Every run is checked:** 450 done, 0 failed, each tile claimed once, and **17,886 craters**. That is the Mac's saved result for these tiles at the 0.30 cutoff. The fingerprint column covers the count of every single tile, so it must be the same in all 9 runs.
+- **Every run is checked:** 450 done, 0 failed, each tile claimed once, and **17,886 crater detections**. That is the Mac's saved result for these tiles at the 0.30 cutoff. The fingerprint column covers the count of every single tile, so it must be the same in all 9 runs.
 - The scripts were tested on the Mac with 16 tiles, 1 and 2 workers and a stand-in for S3.
 - Not covered: the runs go 1, 2, 4 in order, and only the first worker machine is used alone. If that machine is unusually fast or slow, the comparison shifts a little.
 
@@ -727,7 +760,7 @@ remote /tmp/moon-step2/bench-4.sh "$DB_ID"                    # 3 runs, about 3 
 ```
 
 - What: starts one worker and does 3 runs, then the same with two and with four. After each group it prints a table with every run so far.
-- Pass: all 9 rows say 450 done, 0 failed, 1 attempt, 17,886 craters, and the same fingerprint. If a row differs, stop and look before deleting anything.
+- Pass: all 9 rows say 450 done, 0 failed, 1 attempt, 17,886 crater detections, and the same fingerprint. If a row differs, stop and look before deleting anything.
 - If it prints `STOP: ... workers ready`, a worker did not start: `echo 'docker logs --tail 20 worker' > /tmp/moon-step2/logs.sh && remote /tmp/moon-step2/logs.sh "${WORKERS[@]}"`
 - Cost: only machine time. Undo: nothing to undo; running a group twice stops at the results table instead of overwriting it.
 
@@ -787,7 +820,7 @@ aws ec2 describe-addresses --query "Addresses[].PublicIp"
 
 ## Step 3 commands
 
-**Status: written, none run yet.** Goal: lose a worker machine in the middle of a run and show that no tile is lost. It uses the step 2 machines, so run it after H0, H1 and H2 but **before H3**.
+**Status: done on 2026-12-23, results above.** Goal: lose a worker machine in the middle of a run and show that no tile is lost. It uses the step 2 machines, so run it after H0, H1 and H2 but **before H3**.
 
 ### How we make sure the worker dies holding a tile
 
