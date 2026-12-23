@@ -1,13 +1,16 @@
 # Step 4 plan: the whole Moon, 45° S to 45° N
 
-Status: **plan agreed on 2026-12-23, before any USGS image was downloaded or compared.** The limits in part 2 must not change after results are seen.
+Status: **plan agreed on 2026-12-23, before any USGS image was downloaded or compared.** The limits in part 2 were not changed afterwards.
+
+**USGS failed the comparison (2026-12-23), so the full run uses NASA Trek images.** Results are at the end of part 2.
 
 Times and sizes are estimates unless marked as measured.
 
 ## Decisions
 
 - The four limits in part 2 are fixed.
-- If USGS fails, use NASA Trek images for the whole band (about 65,500 small downloads).
+- If USGS fails, use NASA Trek images for the whole band. **It failed, so we use Trek.**
+- The headline total counts only craters of 2 km and up (20 px). Smaller ones are saved too, marked unreliable. Decided after the comparison, because of what it showed about small craters.
 - Cut the tiles on the Mac, not on EC2.
 - Back up the database every 5 minutes during the run.
 - The full crater list goes in a GitHub Release. Only a small web copy goes in the repo.
@@ -47,6 +50,33 @@ The model was trained on NASA Trek images. The question is whether it works as w
 - Check 4 also shows the 95% paired bootstrap interval of the F1 difference (1,000 resamples of tiles, seed 0). The interval is for information: the 0.01 limit decides.
 - Reported but not a reason to fail: brightness and contrast differences, and the worst patch shift.
 - The test tiles stay sealed.
+
+### Results (2026-12-23): USGS failed
+
+Checks 2 and 3 failed. Check 4 (F1) was not run, because it needs the first three to pass.
+
+| Check | Result | Limit | Verdict |
+|---|---|---|---|
+| 1. Position | 0.37 px whole region, 0.36 px patch median (worst patch 0.62) | 1.0 px | pass |
+| 2. Count | **976** against 632, +54.4% | 600 to 664 | **fail** |
+| 3. Same craters | 74.4%, against 81.9% for the normal wobble: **7.5 points lower** | 5.0 points | **fail** |
+
+Trek reproduced its known 632.
+
+**One change to the method, made after the first run.** Phase correlation read 0.98 px for a known shift of 0.71 px, so the script stopped before giving any verdict. Position is now measured with ECC alignment, which reads that shift as 0.707 px. The limits did not change, and USGS was under 1 px with both tools. Checks 2 and 3 do not use the position tool.
+
+**Why the counts differ.** The USGS image is sharper, and the model reacts strongly to that in small craters:
+
+| Size | Trek | Trek, shifted half a pixel | USGS |
+|---|---|---|---|
+| 2 km and up | 364 | 350 | 352 |
+| Under 2 km | 268 | 105 | 624 |
+
+- The half-pixel shift also blurs the image slightly. In one-off tests, a slight blur without a shift gave 405 detections, and a whole-pixel shift without blur gave 622. So sharpness matters here, not position.
+- At 2 km and up the sources nearly agree. This split was made after seeing the failure, so it explains the result but does not overturn it.
+- Counts under 2 km are fragile with either source, and the training labels are incomplete there.
+
+To repeat: `scripts/compare_sources.py`.
 
 ## 3. The latitude correction
 
@@ -91,7 +121,8 @@ The same strips then run first on AWS. The full run starts only if the results m
 
 ## 7. What to save
 
-- **Crater list:** latitude, longitude, diameter in km, confidence, tile, model id.
+- **Crater list:** latitude, longitude, diameter in km, confidence, tile, model id, and whether the size is reliable (2 km and up).
+- **Headline total:** only craters of 2 km and up.
 - **Density table:** detections per 1,000 km² in 5° squares, using each square's true area. 2° squares only for the picture.
 - **Run record:** image source, model, date, times, cost.
 - **Web copy:** a compact crater list of a few MB that GitHub Pages can serve.
