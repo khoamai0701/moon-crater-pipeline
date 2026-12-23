@@ -1,16 +1,16 @@
 # AWS plan
 
-Status: **planned (2026-12-22). No machines or storage exist on AWS yet.** Goal: run the pipeline on several real machines, prove that it survives losing one, then process the whole Moon between 45°S and 45°N.
+Status: **step 1 in progress (2026-12-22).** The private bucket exists and holds the 64 tiles; no machine has been started. Goal: run the pipeline on several real machines, prove that it survives losing one, then process the whole Moon between 45°S and 45°N.
 
 ## Decisions (2026-12-22)
 
 - **Region: `us-east-2` (Ohio).** Everything goes there, S3 included, so tiles move between S3 and the machines without a transfer charge.
-- **Never upgrade to the paid plan.** If something needs it, we do without. Joining AWS Organizations or setting up Control Tower [upgrades the account automatically](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans.html), so we do neither.
+- **Never upgrade to the paid plan.** If something needs it, we do without. The account uses AWS's [new sign-up](https://docs.aws.amazon.com/accounts/latest/reference/sign-up-for-aws.html): a Builder ID owns it, there is no root user, and AWS already manages an organization behind it. We do not activate advanced AWS features or create an organization ourselves.
 - **Stop at $25 spent.** Budget alerts at $10 and $25.
 - **Workers wait** while another worker's tile is unfinished, instead of quitting.
 - **A failed download gets 3 tries**, with a short pause between them. This is separate from the 3 claims a tile gets.
 - **Correct tiles for latitude, but build it only at step 4.** Steps 1 to 3 use tiles that already exist.
-- **On-demand machines only.** We could not confirm that the Free plan allows spot.
+- **On-demand machines only.** AWS's [rules for this kind of account](https://docs.aws.amazon.com/accounts/latest/reference/scps-and-rcps-for-projects.html) deny spot requests.
 - No Kubernetes, no Terraform.
 
 ## Limits
@@ -21,7 +21,7 @@ Status: **planned (2026-12-22). No machines or storage exist on AWS yet.** Goal:
 | Default of 5 vCPUs running at once per region; each machine planned here has 2 | [AWS docs](https://docs.aws.amazon.com/ec2/latest/instancetypes/ec2-instance-quotas.html) |
 | The plan ends after 6 months or when credits run out; data is deleted after 90 more days | [AWS docs](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans.html) |
 | This account's limit in `us-east-2` is **16 vCPUs** | Checked by the owner in Service Quotas |
-| Whether the Free plan restricts S3, ECR or Session Manager | **Not confirmed** |
+| EC2, S3, ECR, Systems Manager, IAM and Budgets are on the free tier list for this kind of account | [AWS docs](https://docs.aws.amazon.com/accounts/latest/reference/supported-services-sign-up-new.html) |
 
 ## Setup
 
@@ -82,11 +82,11 @@ Left for step 4:
 
 ## Step 1 commands
 
-**Status: written, none run yet.** We go through these one at a time. Each has what it does, what it costs and how to undo it. Nothing here opens the machine to the internet or creates a long-lived key.
+**Status (2026-12-22): A1 to B2 are done. Next is B3.** In a new terminal, run A3 and A4 again first. We go through these one at a time. Each has what it does, what it costs and how to undo it. Nothing here opens the machine to the internet or creates a long-lived key.
 
 Expected total: **under $1**. The machine is the only thing billed by the hour, at about **$0.09** ($0.085 machine, $0.005 public address, $0.002 disk).
 
-Not verified until we run them: that the Free plan allows ECR and Session Manager, that Amazon Linux 2023 comes with the Session Manager agent, and that 4 GB of memory is enough.
+Not verified until we run them: that Amazon Linux 2023 comes with the Session Manager agent, and that 4 GB of memory is enough.
 
 ### Part A: set up the Mac
 
@@ -120,9 +120,10 @@ sudo ln -s /usr/local/sessionmanagerplugin/bin/session-manager-plugin /usr/local
 aws login --profile moon    # if it asks for a region: us-east-2
 ```
 
-- What: opens the browser, where you sign in to AWS as usual. The Mac then gets credentials that [renew every 15 minutes and stop after at most 12 hours](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html). Then you log in again. We never create an access key.
-- Which login: whichever you use for the AWS website. An IAM user also needs the `SignInLocalDevelopmentAccess` policy. The root login works without it, but can do anything to the account, so turn on two-factor login (MFA) first.
-- Do not set up IAM Identity Center for this: account access through it creates an AWS Organization, which would upgrade the account to the paid plan.
+- What: opens the browser, where you sign in with your AWS Builder ID and, if asked, pick your project. The Mac then gets [temporary credentials](https://docs.aws.amazon.com/accounts/latest/reference/sign-in-new.html) that renew themselves for a limited time. The general guide says up to 12 hours; the Builder ID pages do not give a number. After that, run it again. We never create an access key.
+- First, turn on two-factor login (MFA) for the Builder ID, in AWS Settings under "Manage security and sign-in". AWS advises registering two devices, because losing all of them means losing the account.
+- It worked for the Builder ID owner without adding any permission. If it offers to set up AWS tools for AI coding agents, answer `n`.
+- Do not use `aws configure sso`, and do not create an IAM user or access key.
 - Cost: free.
 - Undo: `aws logout --profile moon`
 
