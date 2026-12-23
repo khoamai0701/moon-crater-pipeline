@@ -6,7 +6,7 @@ Status: **step 1 passed (2026-12-23), step 2 is next.** No machine is running. T
 
 - **Region: `us-east-2` (Ohio).** Everything goes there, S3 included, so tiles move between S3 and the machines without a transfer charge.
 - **Never upgrade to the paid plan.** If something needs it, we do without. The account uses AWS's [new sign-up](https://docs.aws.amazon.com/accounts/latest/reference/sign-up-for-aws.html): a Builder ID owns it, there is no root user, and AWS already manages an organization behind it. We do not activate advanced AWS features or create an organization ourselves.
-- **Stop at $25 spent.** Budget alerts at $10 and $25.
+- **Stop at $25 spent.** Budget alerts at $5 and $10, to warn long before that.
 - **Workers wait** while another worker's tile is unfinished, instead of quitting.
 - **A failed download gets 3 tries**, with a short pause between them. This is separate from the 3 claims a tile gets.
 - **Correct tiles for latitude, but build it only at step 4.** Steps 1 to 3 use tiles that already exist.
@@ -443,6 +443,347 @@ aws ec2 describe-volumes --query "Volumes[].VolumeId"    # must print []
 - Undo: this **cannot be undone**. The backup from F2 is what remains.
 
 **To remove everything instead:** F3, then the undo commands for C3, C2, C1, B3 and B1, then `aws logout --profile moon`.
+
+## Step 2 commands
+
+**Status: written, none run yet.** Goal: the same 450 test tiles with 1, 2 and 4 worker machines, 3 runs each, to see how much faster more machines are.
+
+### How the timing stays fair
+
+One worker needs only about 3 minutes for 450 tiles, so startup time would spoil the numbers.
+
+- **Everyone is ready first.** Each worker downloads the model, loads it and runs one practice tile before it connects to the database. The timing script refuses to start until exactly the expected number of workers are connected.
+- **All 450 tiles are released at the same moment.** Until then a "gate" row, which is always `processing`, keeps idle workers waiting instead of quitting.
+- **The clock** runs from the first claim to the last save, using the database's own time. Workers look for tiles 5 times a second here, so they start within about 0.2 s of each other.
+- **Every run is checked:** 450 done, 0 failed, each tile claimed once, and **17,886 craters**. That is the Mac's saved result for these tiles at the 0.30 cutoff. The fingerprint column covers the count of every single tile, so it must be the same in all 9 runs.
+- The scripts were tested on the Mac with 16 tiles, 1 and 2 workers and a stand-in for S3.
+- Not covered: the runs go 1, 2, 4 in order, and only the first worker machine is used alone. If that machine is unusually fast or slow, the comparison shifts a little.
+
+### Cost
+
+| Item | Per hour |
+|---|---|
+| 1 `t3.small` for Postgres, with its address and disk | $0.028 |
+| 4 `c7i-flex.large` workers, with their addresses and disks | $0.368 |
+| **All five** | **about $0.40** |
+
+- The 9 runs take about 15 minutes. With setup and checking, expect **1 to 2 hours, so $0.40 to $0.80**. S3 requests and storage add about $0.01.
+- **If everything is forgotten:** all five shut down after 3 hours. The workers delete themselves. The database machine only stops, to protect the results, and then costs about $1.60 a month for its disk. The most the machines can cost is about **$1.20**.
+- A `t3.small` pays about $0.05 per vCPU-hour extra if it is kept very busy, so at most about $0.10 an hour more. Our database is mostly idle.
+- vCPUs: 2 + 4 × 2 = 10, within the limit of 16.
+
+### If you have to stop halfway
+
+This deletes **all** step 2 machines and their disks, at any point. It needs only a login and this one block:
+
+```sh
+export AWS_PROFILE=moon AWS_REGION=us-east-2 AWS_PAGER=""    # if the login expired: aws login --profile moon
+aws ec2 describe-instances --filters Name=tag:Project,Values=moon Name=instance-state-name,Values=pending,running,stopping,stopped \
+  --query "Reservations[].Instances[].InstanceId" --output text | xargs aws ec2 terminate-instances --instance-ids
+```
+
+Then run the proof in H4. Unsaved results are lost, but every run can be repeated. To keep finished runs, do H1 first (under a minute).
+
+**Without the Mac:** on the AWS website, open EC2 in US East (Ohio), choose Instances, select every `moon-` machine, then Instance state, Terminate.
+
+### Part G: prepare
+
+**G1. Set names.** Run A3 and A4 first, then this. Run both again in every new Mac terminal.
+
+```sh
+export AWS_PAGER=""
+export SG=$(aws ec2 describe-security-groups --group-names moon-machines --query "SecurityGroups[0].GroupId" --output text)
+export DB_ID=$(aws ec2 describe-instances --filters Name=tag:Name,Values=moon-db Name=instance-state-name,Values=pending,running --query "Reservations[0].Instances[0].InstanceId" --output text)
+WORKERS=($(aws ec2 describe-instances --filters Name=tag:Name,Values=moon-worker Name=instance-state-name,Values=pending,running --query "Reservations[].Instances[].InstanceId" --output text))
+
+# remote FILE MACHINE...  runs a script file on one or more machines and prints the results
+remote() {
+  local file=$1 cmd id state; shift
+  .venv/bin/python -c 'import json,sys; print(json.dumps({"commands": open(sys.argv[1]).read().splitlines()}))' "$file" > "$file.json"
+  cmd=$(aws ssm send-command --instance-ids "$@" --document-name AWS-RunShellScript --parameters "file://$file.json" --query Command.CommandId --output text) || return 1
+  for id in "$@"; do
+    while true; do
+      state=$(aws ssm get-command-invocation --command-id "$cmd" --instance-id "$id" --query Status --output text 2>/dev/null)
+      case "$state" in Success|Failed|Cancelled|TimedOut) break;; esac
+      sleep 2
+    done
+    echo "=== $id: $state"
+    aws ssm get-command-invocation --command-id "$cmd" --instance-id "$id" --query "[StandardOutputContent, StandardErrorContent]" --output text | tail -25
+  done
+}
+```
+
+- What: looks up the firewall and, once they exist, the machines. It also defines `remote`, which sends a script to the machines through Session Manager's Run Command. The machine names are empty until G4 has run.
+- Cost: free. Undo: close the terminal.
+
+**G2. Write the three scripts and upload them with the 450 tiles.**
+
+```sh
+mkdir -p /tmp/moon-step2
+cat > /tmp/moon-step2/bench_worker.py <<'EOF'
+"""The normal worker, made ready before it asks for tiles, so timing excludes startup."""
+import sys
+sys.path.insert(0, "/app/scripts")
+import worker
+
+worker.WAIT_SECONDS = 0.2                     # look for new tiles 5 times a second
+with worker.open_tile("images/test/lay_test_0000.jpg", None, worker.s3_client()) as tile:
+    worker.find_craters(tile, worker.weights_path())   # load the model; saves nothing
+sys.argv = ["worker.py"]
+worker.main()
+EOF
+cat > /tmp/moon-step2/setup.sql <<'EOF'
+-- Park the 450 tiles, and add a "gate" row. The gate is always 'processing' and its claim
+-- never expires, so idle workers wait for more work instead of quitting.
+UPDATE tiles SET status = 'failed', last_error = 'parked';
+INSERT INTO tiles (image_path, center_lat, center_lon, m_per_px, status, claimed_by, claimed_at)
+VALUES ('gate', 0, 0, 100, 'processing', 'gate', 'infinity');
+CREATE TABLE bench_runs (
+    workers int, run int, seconds numeric, tiles_done int, tiles_failed int, max_attempts int,
+    craters int, fingerprint text, tiles_per_worker text,
+    PRIMARY KEY (workers, run)
+);
+EOF
+cat > /tmp/moon-step2/bench.sh <<'EOF'
+# usage: bench.sh <number of workers>
+N=$1; DB=${DB:-crater}
+q() { docker exec -i "${CONTAINER:-db}" psql -U crater -d "$DB" -v ON_ERROR_STOP=1 -qAt "$@"; }
+
+# 1. Wait until exactly N workers have loaded the model and connected.
+for i in $(seq 240); do
+  ready=$(q -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'worker' AND datname = '$DB'")
+  [ "$ready" = "$N" ] && break; sleep 1
+done
+[ "$ready" = "$N" ] || { echo "STOP: $ready workers ready, expected $N"; exit 1; }
+sleep 2
+
+for run in 1 2 3; do
+  # 2. Release all 450 tiles in one go.
+  q -c "UPDATE tiles SET status = 'pending', attempts = 0, claimed_by = NULL, claimed_at = NULL,
+        result = NULL, model_id = NULL, last_error = NULL, finished_at = NULL WHERE image_path <> 'gate'" || exit 1
+  # 3. Wait until none is pending or processing.
+  for i in $(seq 600); do
+    left=$(q -c "SELECT count(*) FROM tiles WHERE status IN ('pending', 'processing') AND image_path <> 'gate'")
+    [ "$left" = 0 ] && break; sleep 1
+  done
+  [ "$left" = 0 ] || { echo "STOP: $left tiles unfinished after 10 minutes"; exit 1; }
+  # 4. Time = first claim to last save, by the database's own clock.
+  q <<SQL || exit 1
+INSERT INTO bench_runs
+SELECT $N, $run, round(extract(epoch FROM max(finished_at) - min(claimed_at)), 2),
+       count(*) FILTER (WHERE status = 'done'), count(*) FILTER (WHERE status = 'failed'), max(attempts),
+       sum(jsonb_array_length(result)),
+       left(md5(string_agg(image_path || ':' || jsonb_array_length(result), ',' ORDER BY image_path)), 8),
+       (SELECT string_agg(n::text, ' ' ORDER BY n DESC)
+        FROM (SELECT count(*) AS n FROM tiles WHERE image_path <> 'gate' GROUP BY claimed_by) AS split)
+FROM tiles WHERE image_path <> 'gate';
+SQL
+done
+docker exec "${CONTAINER:-db}" psql -U crater -d "$DB" -c "SELECT * FROM bench_runs ORDER BY workers, run"
+EOF
+aws s3 sync /tmp/moon-step2 "s3://$BUCKET/step2" --exclude "*" --include "bench*" --include "setup.sql"
+
+TEST_TILES=$(.venv/bin/python -c "from huggingface_hub import snapshot_download as d; print(d('mvdelibas/ay-krater-lro-wac-robbins-v1', repo_type='dataset', allow_patterns=['images/test/*']))")/images/test
+aws s3 sync "$TEST_TILES" "s3://$BUCKET/images/test" --exclude "*" --include "*.jpg"
+aws s3 ls "s3://$BUCKET/images/test/" | wc -l    # should print 450
+```
+
+- What: `bench_worker.py` is the normal worker, made ready first. `setup.sql` prepares the queue and a results table. `bench.sh` does the 3 timed runs. The tiles are 31 MB.
+- Cost: under $0.01.
+- Undo: `aws s3 rm "s3://$BUCKET/step2" --recursive && aws s3 rm "s3://$BUCKET/images" --recursive`
+
+**G3. Let our machines reach the database.**
+
+```sh
+aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 5432 --source-group "$SG"
+aws ec2 describe-security-groups --group-ids "$SG" --query "SecurityGroups[0].IpPermissions[].[FromPort,ToPort,IpRanges,Ipv6Ranges,length(UserIdGroupPairs)]" --output json
+```
+
+- What: the firewall's first rule. Port 5432 opens **only to machines behind this same firewall**. The check must show port 5432, two empty lists (`[]` means no internet addresses) and `1` (one group: ours).
+- Cost: free.
+- Undo: `aws ec2 revoke-security-group-ingress --group-id "$SG" --protocol tcp --port 5432 --source-group "$SG"`
+
+**G4. Start the five machines. Hourly billing starts here, about $0.40 an hour.**
+
+```sh
+start() {    # start NAME TYPE COUNT WHEN_SHUT_DOWN
+  aws ec2 run-instances --count "$3" --instance-type "$2" \
+    --image-id resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 \
+    --iam-instance-profile Name=moon-machine --security-group-ids "$SG" --associate-public-ip-address \
+    --metadata-options "HttpEndpoint=enabled,HttpTokens=required,HttpPutResponseHopLimit=2" \
+    --block-device-mappings '[{"DeviceName":"/dev/xvda","Ebs":{"VolumeSize":20,"VolumeType":"gp3","DeleteOnTermination":true}}]' \
+    --instance-initiated-shutdown-behavior "$4" --user-data $'#!/bin/bash\nshutdown -h +180' \
+    --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$1},{Key=Project,Value=moon}]" \
+    --query "Instances[].InstanceId" --output text
+}
+export DB_ID=$(start moon-db t3.small 1 stop)
+WORKERS=($(start moon-worker c7i-flex.large 4 terminate))
+echo "database: $DB_ID   workers: ${WORKERS[@]}"
+aws ec2 wait instance-status-ok --instance-ids "$DB_ID" "${WORKERS[@]}"
+aws ssm describe-instance-information --query "InstanceInformationList[].[InstanceId,PingStatus]" --output text    # five lines, all Online
+```
+
+- What: one database machine and four workers, set up like the step 1 machine. All start now so that setup happens once.
+- Cost: about $0.40 an hour until H3.
+- Undo: the "stop halfway" block above.
+
+**G5. Start Postgres on the database machine.**
+
+```sh
+cat > /tmp/moon-step2/start-db.sh <<'EOF'
+set -e
+export AWS_DEFAULT_REGION=us-east-2
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+dnf install -y -q docker > /dev/null && systemctl enable -q --now docker
+aws s3 sync "s3://moon-craters-$ACCOUNT/db" /opt/moon/db --only-show-errors
+aws s3 sync "s3://moon-craters-$ACCOUNT/step2" /opt/moon/step2 --only-show-errors
+export POSTGRES_PASSWORD=$(aws ssm get-parameter --name /moon/db-password --with-decryption --query Parameter.Value --output text)
+PRIVATE_IP=$(hostname -I | awk '{print $1}')
+docker run -d --name db --restart unless-stopped \
+  -p 127.0.0.1:5433:5432 -p "$PRIVATE_IP:5432:5432" \
+  -e POSTGRES_USER=crater -e POSTGRES_PASSWORD -e POSTGRES_DB=crater \
+  -v pgdata:/var/lib/postgresql/data \
+  -v /opt/moon/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro \
+  -v /opt/moon/db/002_add_offsets.sql:/docker-entrypoint-initdb.d/02-offsets.sql:ro \
+  -v /opt/moon/db/003_add_model_id.sql:/docker-entrypoint-initdb.d/03-model-id.sql:ro \
+  postgres:17 2> /dev/null
+for i in $(seq 60); do docker exec db pg_isready -q -h 127.0.0.1 -U crater && break; sleep 1; done
+docker exec db psql -U crater -d crater -c "SELECT count(*) FROM tiles"
+EOF
+remote /tmp/moon-step2/start-db.sh "$DB_ID"    # should end with a count of 0
+```
+
+- What: the same as step 1, except that Postgres also listens on the machine's private address, which only our other machines can reach.
+- Cost: only machine time. Undo: H3 deletes it.
+
+**G6. Fill the queue, then park the tiles.** Terminal 1, after G1, stays open:
+
+```sh
+aws ssm start-session --target "$DB_ID" --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["5433"],"localPortNumber":["5434"]}'
+```
+
+Terminal 2:
+
+```sh
+DATABASE_URL="postgresql://crater:$(aws ssm get-parameter --name /moon/db-password --with-decryption --query Parameter.Value --output text)@127.0.0.1:5434/crater" \
+  .venv/bin/python scripts/enqueue.py    # tiles: 450, inserted: 450
+cat > /tmp/moon-step2/park.sh <<'EOF'
+docker exec -i db psql -U crater -d crater -v ON_ERROR_STOP=1 < /opt/moon/step2/setup.sql
+EOF
+remote /tmp/moon-step2/park.sh "$DB_ID"    # UPDATE 450, INSERT 0 1, CREATE TABLE
+```
+
+- What: adds the 450 jobs through a private tunnel, then holds them back until the workers are ready. If it says `inserted: 0`, stop: it reached the wrong database. Close the tunnel afterwards with Ctrl+C.
+- Cost: only machine time. Undo: H3 deletes it.
+
+**G7. Put Docker and our image on the four workers.**
+
+```sh
+cat > /tmp/moon-step2/prepare-worker.sh <<'EOF'
+set -e
+export AWS_DEFAULT_REGION=us-east-2
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+REGISTRY=$ACCOUNT.dkr.ecr.us-east-2.amazonaws.com
+dnf install -y -q docker > /dev/null && systemctl enable -q --now docker
+aws s3 sync "s3://moon-craters-$ACCOUNT/step2" /opt/moon/step2 --only-show-errors
+aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY" 2> /dev/null
+docker pull -q "$REGISTRY/moon-worker:step1" > /dev/null && echo "image ready"
+EOF
+remote /tmp/moon-step2/prepare-worker.sh "${WORKERS[@]}"    # four times "image ready"
+```
+
+- What: all four do this at the same time. No worker starts yet. The image is the one from step 1.
+- Cost: only machine time. Undo: H3 deletes it.
+
+### Part H: measure, save, delete
+
+**H0. The timed runs.**
+
+```sh
+DB_IP=$(aws ec2 describe-instances --instance-ids "$DB_ID" --query "Reservations[0].Instances[0].PrivateIpAddress" --output text)
+{ echo "DB_IP=$DB_IP"; cat <<'EOF'
+set -e
+export AWS_DEFAULT_REGION=us-east-2
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+PW=$(aws ssm get-parameter --name /moon/db-password --with-decryption --query Parameter.Value --output text)
+export DATABASE_URL="postgresql://crater:$PW@$DB_IP:5432/crater?application_name=worker"
+export TILES_BUCKET="moon-craters-$ACCOUNT"
+docker run -d --name worker -v hf_cache:/root/.cache/huggingface \
+  -v /opt/moon/step2/bench_worker.py:/app/bench_worker.py:ro \
+  -e DATABASE_URL -e TILES_BUCKET -e AWS_DEFAULT_REGION \
+  "$ACCOUNT.dkr.ecr.us-east-2.amazonaws.com/moon-worker:step1" python bench_worker.py > /dev/null && echo started
+EOF
+} > /tmp/moon-step2/start-worker.sh
+for n in 1 2 4; do echo "bash /opt/moon/step2/bench.sh $n" > /tmp/moon-step2/bench-$n.sh; done
+
+remote /tmp/moon-step2/start-worker.sh "${WORKERS[@]:0:1}"    # worker 1
+remote /tmp/moon-step2/bench-1.sh "$DB_ID"                    # 3 runs, about 9 minutes
+
+remote /tmp/moon-step2/start-worker.sh "${WORKERS[@]:1:1}"    # add worker 2
+remote /tmp/moon-step2/bench-2.sh "$DB_ID"                    # 3 runs, about 5 minutes
+
+remote /tmp/moon-step2/start-worker.sh "${WORKERS[@]:2:2}"    # add workers 3 and 4
+remote /tmp/moon-step2/bench-4.sh "$DB_ID"                    # 3 runs, about 3 minutes
+```
+
+- What: starts one worker and does 3 runs, then the same with two and with four. After each group it prints a table with every run so far.
+- Pass: all 9 rows say 450 done, 0 failed, 1 attempt, 17,886 craters, and the same fingerprint. If a row differs, stop and look before deleting anything.
+- If it prints `STOP: ... workers ready`, a worker did not start: `echo 'docker logs --tail 20 worker' > /tmp/moon-step2/logs.sh && remote /tmp/moon-step2/logs.sh "${WORKERS[@]}"`
+- Cost: only machine time. Undo: nothing to undo; running a group twice stops at the results table instead of overwriting it.
+
+**H1. Save the results in S3 and on the Mac.**
+
+```sh
+cat > /tmp/moon-step2/backup.sh <<'EOF'
+set -e
+export AWS_DEFAULT_REGION=us-east-2
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+docker exec db pg_dump -U crater -d crater > /tmp/step2.sql
+aws s3 cp /tmp/step2.sql "s3://moon-craters-$ACCOUNT/backups/step2.sql" --only-show-errors
+sha256sum /tmp/step2.sql
+EOF
+remote /tmp/moon-step2/backup.sh "$DB_ID"
+aws s3 cp "s3://$BUCKET/backups/step2.sql" output/aws_step2.sql
+shasum -a 256 output/aws_step2.sql    # must match the line above
+```
+
+- What: saves the whole database, including the table of all 9 runs. `output/` is ignored by git.
+- Cost: under $0.01.
+- Undo: `aws s3 rm "s3://$BUCKET/backups/step2.sql"; rm output/aws_step2.sql`
+
+**H2. Test the backup on the Mac.**
+
+```sh
+docker compose exec -T db createdb -U crater restore_test
+docker compose exec -T db psql -U crater -d restore_test -q -v ON_ERROR_STOP=1 < output/aws_step2.sql > /dev/null
+docker compose exec -T db psql -U crater -d restore_test -c "SELECT * FROM bench_runs ORDER BY workers, run"    # all 9 runs
+docker compose exec -T db dropdb -U crater restore_test
+```
+
+- What: loads the backup into a new, temporary database and drops only that one. The `crater` database is not touched. If `createdb` fails, stop.
+- Cost: free. Undo: nothing to undo.
+
+**H3. Delete all five machines. Hourly billing stops here.**
+
+```sh
+aws ec2 terminate-instances --instance-ids "$DB_ID" "${WORKERS[@]}" --query "TerminatingInstances[].[InstanceId,CurrentState.Name]" --output text
+aws ec2 wait instance-terminated --instance-ids "$DB_ID" "${WORKERS[@]}"
+aws ec2 revoke-security-group-ingress --group-id "$SG" --protocol tcp --port 5432 --source-group "$SG"
+```
+
+- What: deletes the machines and their disks, then closes the firewall again. If step 3 follows straight away, wait with this: step 3 needs the same machines.
+- Cost: free. Undo: this **cannot be undone**.
+
+**H4. Prove that nothing is left.** All three must print `[]`.
+
+```sh
+aws ec2 describe-instances --filters Name=instance-state-name,Values=pending,running,shutting-down,stopping,stopped --query "Reservations[].Instances[].InstanceId"
+aws ec2 describe-volumes --query "Volumes[].VolumeId"
+aws ec2 describe-addresses --query "Addresses[].PublicIp"
+```
+
+- What: looks for any machine, disk or reserved address in Ohio.
+- Cost: free. Undo: nothing to undo.
 
 ## Shutting down
 
