@@ -1,6 +1,6 @@
 # AWS plan
 
-Status: **step 1 in progress (2026-12-22).** The private bucket exists and holds the 64 tiles; no machine has been started. Goal: run the pipeline on several real machines, prove that it survives losing one, then process the whole Moon between 45°S and 45°N.
+Status: **step 1 passed (2026-12-23), step 2 is next.** No machine is running. The bucket, worker image, password, role and firewall are kept for step 2. Goal: run the pipeline on several real machines, prove that it survives losing one, then process the whole Moon between 45°S and 45°N.
 
 ## Decisions (2026-12-22)
 
@@ -80,13 +80,30 @@ Left for step 4:
 - Set the metadata "hop limit" to 2 on each machine. With 1, a program inside a Docker container cannot reach the machine's temporary credentials.
 - Tiles keep their database path as their S3 key: `regions/region_0N_295E/...` and `images/test/...`.
 
+## Step 1 results (2026-12-23)
+
+**Passed.** One `c7i-flex.large` ran Postgres and one worker on the 64 region tiles.
+
+| | Mac | AWS |
+|---|---|---|
+| Tiles done | 64 | 64, each on its first claim |
+| Raw detections | 2,046 | 2,046 |
+| After removing duplicates | 632 | 632 |
+| Biggest box difference | | 0.0001 px |
+
+- **Speed:** 63 tiles in 23.2 s from the first claim to the last save, or 0.37 s per tile. That includes loading the model.
+- **Memory:** the worker's highest sampled reading was 419 MB, so 4 GB is enough.
+- **Step 4 estimate:** about 26,200 tiles at 0.37 s is about 2.7 worker-hours.
+- **Cost:** the machine ran for about 17 minutes, roughly $0.03 (an estimate, not from the bill).
+- **Backup:** loaded into an empty local database before the machine was deleted: 64 done tiles, 2,046 raw. The machine and its disk were then deleted and checked.
+
 ## Step 1 commands
 
-**Status (2026-12-22): A1 to B2 are done. Next is B3.** In a new terminal, run A3 and A4 again first. We go through these one at a time. Each has what it does, what it costs and how to undo it. Nothing here opens the machine to the internet or creates a long-lived key.
+**Status: done on 2026-12-23, results below.** Each has what it does, what it costs and how to undo it. Nothing here opens the machine to the internet or creates a long-lived key.
 
 Expected total: **under $1**. The machine is the only thing billed by the hour, at about **$0.09** ($0.085 machine, $0.005 public address, $0.002 disk).
 
-Not verified until we run them: that Amazon Linux 2023 comes with the Session Manager agent, and that 4 GB of memory is enough.
+The commands on the machine were sent with `aws ssm send-command` instead of typed in a session (D2); the lines were otherwise nearly the same.
 
 ### Part A: set up the Mac
 
