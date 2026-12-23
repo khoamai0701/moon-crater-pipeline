@@ -508,7 +508,7 @@ remote() {
       sleep 2
     done
     echo "=== $id: $state"
-    aws ssm get-command-invocation --command-id "$cmd" --instance-id "$id" --query "[StandardOutputContent, StandardErrorContent]" --output text | tail -25
+    aws ssm get-command-invocation --command-id "$cmd" --instance-id "$id" --query "[StandardOutputContent, StandardErrorContent]" --output text | tail -60
   done
 }
 ```
@@ -784,6 +784,199 @@ aws ec2 describe-addresses --query "Addresses[].PublicIp"
 
 - What: looks for any machine, disk or reserved address in Ohio.
 - Cost: free. Undo: nothing to undo.
+
+## Step 3 commands
+
+**Status: written, none run yet.** Goal: lose a worker machine in the middle of a run and show that no tile is lost. It uses the step 2 machines, so run it after H0, H1 and H2 but **before H3**.
+
+### How we make sure the worker dies holding a tile
+
+Simply deleting a machine is not a reliable test. A normal shutdown can take longer than the rest of the 45-second run, and the worker could finish its tile meanwhile. So, in this order:
+
+1. **Freeze** worker-1 in the middle of the run (`docker pause`). It stops mid-instruction.
+2. **Ask the database** whether worker-1 holds a tile. If it was caught between two tiles, unfreeze it and try again.
+3. **Kill it while frozen** (`kill -9`). It never runs another instruction, so it cannot save or tidy up.
+4. **Delete its machine**, skipping the normal shutdown.
+
+The workers here run the normal, unchanged `worker.py`, with its 5-minute lease and 5-second waits. The gate row from step 2 is removed at the moment the tiles are released. After that, only `should_quit()` keeps the idle workers alive for the 5 minutes, so this tests the real recovery code.
+
+The scripts were tested on the Mac with 40 tiles, 3 workers and the lease shortened to 60 seconds: one tile stuck, taken over after 60.3 s with `attempts` = 2, 40 of 40 done, and both survivors then quit normally.
+
+**Cost:** about 15 more minutes of machines that are already running, roughly **$0.10**. The 3-hour shutdown timer started in G4, so check that at least 30 minutes are left.
+
+**To stop halfway:** the same block as in step 2.
+
+**J1. Replace the timing workers with normal ones.**
+
+```sh
+mkdir -p /tmp/moon-step3
+DB_IP=$(aws ec2 describe-instances --instance-ids "$DB_ID" --query "Reservations[0].Instances[0].PrivateIpAddress" --output text)
+{ echo "DB_IP=$DB_IP"; cat <<'EOF'
+export AWS_DEFAULT_REGION=us-east-2
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+PW=$(aws ssm get-parameter --name /moon/db-password --with-decryption --query Parameter.Value --output text)
+export DATABASE_URL="postgresql://crater:$PW@$DB_IP:5432/crater?application_name=worker"
+export TILES_BUCKET="moon-craters-$ACCOUNT"
+IMAGE="$ACCOUNT.dkr.ecr.us-east-2.amazonaws.com/moon-worker:step1"
+EOF
+} > /tmp/moon-step3/settings.sh
+
+echo 'docker rm -f worker' > /tmp/moon-step3/stop.sh
+remote /tmp/moon-step3/stop.sh "${WORKERS[@]}"
+
+cat > /tmp/moon-step3/reset.sh <<'EOF'
+docker exec -i db psql -U crater -d crater -v ON_ERROR_STOP=1 <<'SQL'
+-- Back to the start: 450 parked tiles, the gate, and an empty log for this test.
+DELETE FROM tiles WHERE image_path = 'gate';
+UPDATE tiles SET status = 'failed', last_error = 'parked';
+INSERT INTO tiles (image_path, center_lat, center_lon, m_per_px, status, claimed_by, claimed_at)
+VALUES ('gate', 0, 0, 100, 'processing', 'gate', 'infinity');
+CREATE TABLE IF NOT EXISTS kill_test (
+    event text, seen_at timestamptz, done_so_far int, image_path text, status text,
+    claimed_by text, attempts int, claimed_at timestamptz
+);
+TRUNCATE kill_test;
+SQL
+EOF
+remote /tmp/moon-step3/reset.sh "$DB_ID"    # DELETE 1, UPDATE 450, INSERT 0 1, CREATE TABLE, TRUNCATE TABLE
+
+for n in 1 2 3 4; do
+  { cat /tmp/moon-step3/settings.sh; echo "docker run -d --name worker --hostname worker-$n -v hf_cache:/root/.cache/huggingface -e DATABASE_URL -e TILES_BUCKET -e AWS_DEFAULT_REGION \"\$IMAGE\" > /dev/null && echo worker-$n started"; } > /tmp/moon-step3/start-$n.sh
+  remote /tmp/moon-step3/start-$n.sh "${WORKERS[@]:$((n-1)):1}"
+done
+```
+
+- What: stops the timing workers, parks the 450 tiles again, and starts four normal workers named `worker-1` to `worker-4`. The names appear in the database as `worker-1:1` and so on. The step 2 results table is not touched.
+- Cost: only machine time. Undo: H3 deletes it.
+
+**J2. Write the two scripts.** This only creates files on the Mac.
+
+```sh
+cat > /tmp/moon-step3/victim-body.sh <<'EOF'
+# Runs on worker-1's machine. Kills the worker while it holds a tile.
+ask() {    # ask the database one question
+  docker run --rm -e DATABASE_URL "$IMAGE" python -c "
+import os, sys, psycopg
+row = psycopg.connect(os.environ['DATABASE_URL'].replace('=worker', '=checker')).execute(sys.argv[1]).fetchone()
+print(*row) if row else None" "$1"
+}
+# 1. Wait until the run is well under way.
+for i in $(seq 120); do
+  [ "$(ask "SELECT count(*) FROM tiles WHERE status = 'done'")" -ge "${AFTER:-100}" ] && break; sleep 1
+done
+# 2. Freeze the worker, then ask the database whether it holds a tile. If not, try again.
+for try in $(seq 10); do
+  docker pause worker > /dev/null; sleep 1
+  held=$(ask "SELECT image_path, status, claimed_by, attempts FROM tiles WHERE status = 'processing' AND claimed_by = 'worker-1:1'")
+  [ -n "$held" ] && break
+  docker unpause worker > /dev/null; sleep 0.3
+done
+[ -n "$held" ] || { echo "STOP: worker-1 was never caught holding a tile"; exit 1; }
+# 3. Kill it while it is still frozen. It never runs another instruction.
+kill -9 "$(docker inspect -f '{{.State.Pid}}' worker)"; sleep 1
+echo "worker-1 died holding: $held"
+echo "still running? $(docker inspect -f '{{.State.Running}}, exit code {{.State.ExitCode}}' worker)"
+EOF
+cat /tmp/moon-step3/settings.sh /tmp/moon-step3/victim-body.sh > /tmp/moon-step3/victim.sh
+cat > /tmp/moon-step3/watch.sh <<'EOF'
+# Runs on the database machine. Releases the tiles, then records what happens.
+DB=${DB:-crater}; C=${CONTAINER:-db}; N=${N:-4}
+q() { docker exec -i "$C" psql -U crater -d "$DB" -v ON_ERROR_STOP=1 -qAt "$@"; }
+note() {    # note EVENT CONDITION: log the first tile that matches, and print its path
+  q -c "INSERT INTO kill_test SELECT '$1', now(), (SELECT count(*) FROM tiles WHERE status = 'done'),
+        image_path, status, claimed_by, attempts, claimed_at FROM tiles WHERE $2 LIMIT 1 RETURNING image_path"
+}
+for i in $(seq 240); do
+  ready=$(q -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'worker' AND datname = '$DB'")
+  [ "$ready" = "$N" ] && break; sleep 1
+done
+[ "$ready" = "$N" ] || { echo "STOP: $ready workers ready, expected $N"; exit 1; }
+sleep 2
+# Release all tiles and remove the gate together. From here on, only should_quit() keeps
+# an idle worker alive.
+q -c "UPDATE tiles SET status = 'pending', attempts = 0, claimed_by = NULL, claimed_at = NULL, result = NULL,
+      model_id = NULL, last_error = NULL, finished_at = NULL WHERE image_path <> 'gate';
+      DELETE FROM tiles WHERE image_path = 'gate'" || exit 1
+stuck=""; late=""
+for i in $(seq 450); do    # at most 15 minutes
+  [ -z "$stuck" ] && stuck=$(note 'stuck' "status = 'processing' AND claimed_at < now() - interval '20 seconds'")
+  [ -z "$late" ] && late=$(note 'still stuck' "status = 'processing' AND claimed_at < now() - interval '${LATE:-280} seconds'")
+  left=$(q -c "SELECT count(*) FROM tiles WHERE status IN ('pending', 'processing')")
+  [ "$left" = 0 ] && break; sleep 2
+done
+[ "$left" = 0 ] || { echo "STOP: $left tiles unfinished after 15 minutes"; exit 1; }
+[ -n "$stuck" ] || { echo "STOP: no tile was ever stuck"; exit 1; }
+note 'taken over' "image_path = '$stuck'" > /dev/null
+
+show() { docker exec "$C" psql -U crater -d "$DB" -c "$1"; }
+show "SELECT event, seen_at::time(0), done_so_far, image_path, status, claimed_by, attempts, claimed_at::time(0) FROM kill_test ORDER BY seen_at"
+show "SELECT max(claimed_at) - min(claimed_at) AS wait_before_takeover FROM kill_test"
+show "SELECT count(*) FILTER (WHERE status = 'done') AS done, count(*) FILTER (WHERE status <> 'done') AS not_done,
+      count(*) FILTER (WHERE attempts = 1) AS once, count(*) FILTER (WHERE attempts = 2) AS twice, sum(jsonb_array_length(result)) AS craters,
+      left(md5(string_agg(image_path || ':' || jsonb_array_length(result), ',' ORDER BY image_path)), 8) AS fingerprint FROM tiles"
+show "SELECT claimed_by, count(*) AS tiles FROM tiles GROUP BY 1 ORDER BY 1"
+EOF
+```
+
+- What: `victim.sh` freezes and kills worker-1. `watch.sh` releases the tiles and writes down what it sees in a `kill_test` table.
+- Cost: free. Undo: `rm -r /tmp/moon-step3`
+
+**J3. Kill worker-1 mid-run. This deletes one machine for good.**
+
+```sh
+remote /tmp/moon-step3/victim.sh "${WORKERS[@]:0:1}" > /tmp/moon-step3/victim.out &
+VICTIM=$!
+sleep 5
+remote /tmp/moon-step3/watch.sh "$DB_ID" > /tmp/moon-step3/watch.out &
+WATCH=$!
+
+wait $VICTIM; cat /tmp/moon-step3/victim.out
+if grep -q "died holding" /tmp/moon-step3/victim.out; then
+  aws ec2 terminate-instances --skip-os-shutdown --instance-ids "${WORKERS[@]:0:1}" --query "TerminatingInstances[].CurrentState.Name" --output text
+else
+  echo "worker-1 was not killed: nothing deleted"
+fi
+wait $WATCH; cat /tmp/moon-step3/watch.out    # takes about 6 minutes
+```
+
+- What: worker-1 is killed once 100 tiles are done, and then its machine is deleted. The other three finish the rest, wait, and take over the stuck tile.
+- What to look for:
+
+  | You want to see | Where |
+  |---|---|
+  | The tile stuck under the dead worker's name | rows `stuck` and `still stuck`: `processing`, `worker-1:1`, attempts 1. The second is taken after 280 s and should show 449 done. |
+  | Another worker takes it over after 5 minutes | row `taken over`: `done`, a different worker, attempts **2**. `wait_before_takeover` should be 5:00 to about 5:05. |
+  | Nothing lost | done **450**, not_done 0, once 449, twice 1, craters **17,886**, and the same fingerprint as in step 2 |
+
+- If it says `STOP: worker-1 was never caught`, nothing was deleted and the run finishes normally. Do J1 and J3 again.
+- Cost: only machine time. Undo: the deleted machine cannot be brought back. It holds nothing we need.
+
+**J4. Check that the survivors quit by themselves.**
+
+```sh
+cat > /tmp/moon-step3/survivors.sh <<'EOF'
+docker logs worker 2>&1 | grep -E "waiting|finished"
+docker inspect -f 'state: {{.State.Status}}, exit code {{.State.ExitCode}}' worker
+EOF
+remote /tmp/moon-step3/survivors.sh "${WORKERS[@]:1:3}"
+```
+
+- What: each should say it waited, then finished, with state `exited` and exit code 0. That shows `should_quit()` said no while the tile was stuck, and yes once everything was done.
+- Cost: free. Undo: nothing to undo; it only looks.
+
+**J5. Save, test the backup, delete everything.**
+
+```sh
+sed 's/step2/step3/g' /tmp/moon-step2/backup.sh > /tmp/moon-step3/backup.sh
+remote /tmp/moon-step3/backup.sh "$DB_ID"
+aws s3 cp "s3://$BUCKET/backups/step3.sql" output/aws_step3.sql
+shasum -a 256 output/aws_step3.sql    # must match the line above
+```
+
+Then test it as in H2, using `output/aws_step3.sql` and `SELECT * FROM kill_test ORDER BY seen_at`. This backup also contains the step 2 timings. When it passes, run **H3** and **H4**.
+
+- Cost: under $0.01.
+- Undo: `aws s3 rm "s3://$BUCKET/backups/step3.sql"; rm output/aws_step3.sql`
 
 ## Shutting down
 
