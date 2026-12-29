@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from cut_tiles import TILE, offsets
+from map_data import MAP_DATA
 from merging import to_region_box
 from size_floor import passes_size_floor
 
@@ -46,7 +47,7 @@ M_PER_PX = 100.0
 NAME = "region_0N_295E"
 SIZE = 2880
 MARGIN = 8                   # extra rows and columns for the resize filter
-DATA, WORK = ROOT / "data" / "usgs", ROOT / "output" / "compare_sources"
+DATA, WORK = MAP_DATA / "usgs", ROOT / "output" / "compare_sources"
 REGION_FILES = {
     "trek": ROOT / "data" / "regions" / f"{NAME}.png",
     "shifted": DATA / f"{NAME}_trek_shifted.png",

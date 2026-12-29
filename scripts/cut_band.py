@@ -1,6 +1,6 @@
 """Cut 640 x 640 tiles at 100 m/px from the downloaded Trek pieces, corrected for latitude.
 
-    python scripts/cut_band.py strips    # the three rows near 45 degrees, into data/band_tiles/
+    python scripts/cut_band.py strips    # the three rows near 45 degrees, into ~/moon-data/band_tiles/
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from band_tiles import STRIP_ROWS, tile_center, tiles_in_row
 from latitude import PX_PER_DEGREE, TILE, source_width
+from map_data import MAP_DATA
 
 TREK_SIDE = 256
 TREK_COLS = 512
@@ -23,7 +24,7 @@ TREK_WIDTH = TREK_COLS * TREK_SIDE
 TREK_PER_DEGREE = TREK_WIDTH / 360
 SCALE = TREK_PER_DEGREE / PX_PER_DEGREE  # Trek pixels per 100 m pixel, about 1.2007
 MARGIN = 8                               # extra pixels around the piece, for the resize filter
-OUT = ROOT / "data" / "band_tiles"
+OUT = MAP_DATA / "band_tiles"
 
 
 def lines_needed(lat: float) -> tuple[float, int, int]:

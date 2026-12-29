@@ -3,7 +3,7 @@ import random
 import scripts.strip_test as st
 from detection_types import Detection
 from matching import match_detections
-from scripts.strip_test import Crater, cause, disagreements, is_join_bug, match, offset
+from scripts.strip_test import Crater, cause, disagreements, is_join_bug, match, offset, real_lost
 
 LAT = 44.3
 
@@ -65,3 +65,10 @@ def test_two_owners_for_one_spot_is_a_join_bug(monkeypatch):
     monkeypatch.setattr(Crater, "kept", True)
     twice, _ = disagreements([Crater(180, LAT, 40, 40, 0.9, (0, 244)), Crater(-180, LAT, 40, 40, 0.9, (0, 0))])
     assert is_join_bug(cause(twice[0], []))
+
+
+def test_only_real_craters_missing_from_the_result_count_as_lost():
+    lost_case = lost_at_180()
+    catalog = [Crater(-179.99, LAT, 21, 21), Crater(179.99, LAT, 21, 21), Crater(10, LAT, 21, 21)]
+    assert real_lost([lost_case], catalog, hit=set()) == {1}
+    assert real_lost([lost_case], catalog, hit={1}) == set()

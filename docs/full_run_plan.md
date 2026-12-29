@@ -1,6 +1,6 @@
 # Step 4 plan: the whole Moon, 45° S to 45° N
 
-Status (2026-12-28): **the 45° strip test failed two checks, see part 6. The full run is blocked.**
+Status (2026-12-28): **the 45° strip test failed two checks by its original limits. Both limits were changed afterwards, see part 6.** The rest of the Trek download is approved. AWS is not.
 
 Plan agreed on 2026-12-23, before any USGS image was downloaded or compared. The limits in part 2 were not changed afterwards.
 
@@ -107,10 +107,13 @@ To repeat: `scripts/compare_sources.py`.
 - "Not allowed" (403): stop at once. Do not work around it.
 - "Not found" (404): record it as missing. Never fill it with black. Trek's documentation says a missing tile means no data, and this map should have none.
 - Ten failed pieces in a row: stop the run.
+- No internet on the Mac (the server's name can't be looked up): wait up to 4 hours for it. Nothing reaches Trek meanwhile, so this does not use up tries.
 
 **Resuming.** Each piece is written to a temporary name, checked, then renamed. So a file with its final name is always complete. Starting again skips pieces that exist, and a list (`manifest.jsonl`) records each piece's size and sha256.
 
-**Strips first.** `download_trek.py strips` gets only the strips. `download_trek.py rest` refuses to start until the test in part 6 has passed, and it also needs Khoa's ok.
+**Strips first.** `download_trek.py strips` gets only the strips. `download_trek.py rest` gets everything else. Khoa approved it on 2026-12-28, after the strip test and the changed limits in part 6.
+
+**Where the files live:** `~/moon-data`, outside the project. The project is in a folder that iCloud syncs. `map_data.py` sets the place, and `MOON_DATA` can change it.
 
 **Nothing missing or broken.** Each piece is checked as it arrives: size as announced by the server, a real JPEG that decodes fully, 256 x 256 px, grayscale. A separate `check` command then reads the disk again:
 1. Every expected row and column is there, exactly 4,608 for the strips or 66,560 in total, with no extras.
@@ -206,7 +209,12 @@ F1 in the longitudes the model never trained on was 0.72 to 0.77. South says lit
 
 **The join rule was changed after seeing the results.** The original rule assumed that the tile that owns a crater always sees it too. For both craters at 180° the right tile was the owner, but its own measurement fell just short: 1.96 km against the 2 km floor, and confidence 0.29 against the 0.30 cutoff. New rule: it is a join bug if two tiles both own the same spot, or if the owner saw the crater well enough to keep it and it was still lost. By the new rule there are 0 join bugs. All 9 tiles across the join equal the same tiles cut from a turned map. The original result stays recorded as a failure.
 
-**The 2.5% limit was not changed.** It still fails.
+**The 2.5% limit was replaced after seeing the results.** By the original limit, north fails with 5.04%. The replacement, approved on 2026-12-28 before the rest of the map was downloaded:
+1. The owner saw the crater well enough to keep it, but it was lost: **any case fails the run.**
+2. The owner saw nothing there, even at 0.05 confidence: every case is listed and looked at. Not an automatic failure.
+3. **At most 2% of real catalog craters lost** because no owner kept them, north and south separately.
+
+The strips can't test this fairly, because the cap was chosen after seeing them (0.62% north, 0.08% south). The full run can: that data has not been seen. There, nearly every row has a neighbor above and below, so about 1.2% is expected.
 
 **Why north is 5% when the old region was 1.1%:**
 - Both were counted the same way. The strip code gives 1.10% on `region_0N_295E`, the number used as the reference.

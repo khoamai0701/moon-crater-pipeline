@@ -1,8 +1,9 @@
 """Download NASA Trek map pieces politely (docs/full_run_plan.md, "Trek download plan").
 
     python scripts/download_trek.py strips   # only the 45 degree test strips; run again to resume
-    python scripts/download_trek.py check    # read the disk again: nothing missing or broken
-    python scripts/download_trek.py rest     # refuses: the strip test has to pass first
+    python scripts/download_trek.py check    # read the strips from disk again: nothing missing or broken
+    python scripts/download_trek.py rest     # everything between the strips; run again to resume
+    python scripts/download_trek.py check-all    # check the whole band, and rebuild the known region from it
 
 One connection, at most 3 requests per second. A piece gets its final name only after it
 has been checked, so a file with its final name is always complete.
@@ -13,6 +14,8 @@ import hashlib
 import http.client
 import io
 import json
+import math
+import socket
 import ssl
 import sys
 import time
@@ -22,10 +25,15 @@ import certifi
 import numpy as np
 from PIL import Image
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from map_data import MAP_DATA
+
 HOST = "trek.nasa.gov"
 PATH = "/tiles/Moon/EQ/LRO_WAC_Mosaic_Global_303ppd_v02/1.0.0/default/default028mm/8/{row}/{col}.jpg"
 USER_AGENT = "moon-crater-pipeline/1.0 (one connection, max 3 requests per second)"
+BAND_ROWS = [*range(63, 193)]
 STRIP_ROWS = [*range(63, 68), *range(189, 193)]
+REST_ROWS = [row for row in BAND_ROWS if row not in STRIP_ROWS]
 COLS = 512
 SIDE = 256
 PER_SECOND = 3.0
@@ -33,7 +41,9 @@ RETRY_WAITS = [5, 30, 120]
 BUSY_WAIT = 300
 MAX_BUSY = 5
 MAX_FAILED_IN_A_ROW = 10
-OUT = Path(__file__).resolve().parent.parent / "data" / "trek" / "z8"
+OFFLINE_WAIT = 60
+MAX_OFFLINE = 240  # waits, so 4 hours
+OUT = MAP_DATA / "trek" / "z8"
 
 
 class Stop(Exception):
@@ -68,6 +78,10 @@ def load_manifest(out: Path) -> dict[str, dict]:
     return records
 
 
+class Offline(Exception):
+    """The server's name can't be looked up, so this Mac has no internet. Nothing was sent to the server."""
+
+
 class Downloader:
     def __init__(self, connect=None, sleep=time.sleep, clock=time.monotonic):
         tls = ssl.create_default_context(cafile=certifi.where())
@@ -88,11 +102,13 @@ class Downloader:
             if self.connection:
                 self.connection.close()
             self.connection = None
+            if isinstance(error, socket.gaierror):
+                raise Offline from error
             raise Broken(f"connection: {error!r}") from error
 
     def piece(self, row: int, col: int) -> bytes | None:
         """The checked bytes, or None if the server says the piece does not exist."""
-        waits, busy = list(RETRY_WAITS), 0
+        waits, busy, offline = list(RETRY_WAITS), 0, 0
         while True:
             try:
                 status, data, retry_after = self.ask(row, col)
@@ -113,6 +129,13 @@ class Downloader:
                     self.sleep(wait)
                     continue
                 raise Broken(f"status {status}")
+            except Offline:
+                offline += 1
+                if offline == 1:
+                    print(f"{row}/{col}: no internet, waiting for it", flush=True)
+                if offline > MAX_OFFLINE:
+                    raise Stop("no internet for a long time")
+                self.sleep(OFFLINE_WAIT)
             except Broken as error:
                 if not waits:
                     raise
@@ -163,36 +186,40 @@ def check(rows: list[int], out: Path = OUT, cols: int = COLS) -> int:
     """Read every piece from disk again. Returns the number of missing, extra or broken pieces."""
     known = load_manifest(out)
     expected = {f"{r}/{c}" for r in rows for c in range(cols)}
+    allowed = expected | {f"{r}/{c}" for r in BAND_ROWS for c in range(COLS)}
     present = {f"{p.parent.name}/{p.stem}" for p in out.glob("*/*.jpg")}
-    missing, extra, broken = sorted(expected - present), sorted(present - expected), []
+    missing, extra, broken = sorted(expected - present), sorted(present - allowed), []
     leftovers = list(out.glob("*/*.part"))
-    flat, hashes, images = [], {}, {}
-    for piece in sorted(expected & present):
-        data = (out / f"{piece}.jpg").read_bytes()
-        digest = hashlib.sha256(data).hexdigest()
-        try:
-            if known.get(piece, {}).get("sha256") != digest:
-                raise Broken("does not match the sha256 in the manifest")
-            images[tuple(map(int, piece.split("/")))] = image = check_image(data)
-        except Broken as error:
-            broken.append(f"{piece}: {error}")
-            continue
-        if image.min() == image.max():
-            flat.append(piece)
-        hashes.setdefault(digest, []).append(piece)
+    flat, hashes, edges, above = [], {}, [], (None, {})
+    for row in sorted(rows):  # one row in memory at a time, and the row above it
+        images = {}
+        for col in range(cols):
+            piece = f"{row}/{col}"
+            if piece not in present:
+                continue
+            data = (out / f"{piece}.jpg").read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            try:
+                if known.get(piece, {}).get("sha256") != digest:
+                    raise Broken("does not match the sha256 in the manifest")
+                images[col] = image = check_image(data).astype(np.float32)
+            except Broken as error:
+                broken.append(f"{piece}: {error}")
+                continue
+            if image.min() == image.max():
+                flat.append(piece)
+            hashes.setdefault(digest, []).append(piece)
+        # Across a shared edge, brightness should change about as little as just inside a piece.
+        for col, a in images.items():
+            right, over = images.get((col + 1) % cols), above[1].get(col) if above[0] == row - 1 else None
+            if right is not None:
+                edges.append((np.abs(a[:, -1] - right[:, 0]).mean(), np.abs(a[:, -1] - a[:, -2]).mean(), f"{row}/{col} right"))
+            if over is not None:
+                edges.append((np.abs(over[-1] - a[0]).mean(), np.abs(over[-1] - over[-2]).mean(), f"{row - 1}/{col} below"))
+        above = (row, images)
     same = [group for group in hashes.values() if len(group) > 1]
 
-    # Across a shared edge, brightness should change about as little as just inside a piece.
-    edges = []
-    for (row, col), image in images.items():
-        a = image.astype(float)
-        right, below = images.get((row, (col + 1) % cols)), images.get((row + 1, col))
-        if right is not None:
-            edges.append((np.abs(a[:, -1] - right[:, 0]).mean(), np.abs(a[:, -1] - a[:, -2]).mean(), f"{row}/{col} right"))
-        if below is not None:
-            edges.append((np.abs(a[-1] - below[0]).mean(), np.abs(a[-1] - a[-2]).mean(), f"{row}/{col} below"))
-
-    print(f"expected {len(expected)}, present {len(present)}")
+    print(f"expected {len(expected)}, present {len(present & expected)}")
     print(f"missing {len(missing)} {missing[:10]}, extra {len(extra)} {extra[:10]}, "
           f"broken {len(broken)} {broken[:10]}, unfinished files {len(leftovers)}")
     print(f"to look at: single-color {len(flat)} {flat[:10]}, identical groups {len(same)} {same[:5]}")
@@ -206,6 +233,28 @@ def check(rows: list[int], out: Path = OUT, cols: int = COLS) -> int:
     return problems
 
 
+def rebuild_region(out: Path = OUT) -> bool:
+    """Build region_0N_295E again from the pieces, exactly like download_region.py, and compare every pixel."""
+    from download_region import CENTER_LAT, CENTER_LON_E, M_PER_PX, MOON_RADIUS_M, NAME, SIZE, WORLD_WIDTH
+
+    half = SIZE * M_PER_PX / (2 * math.pi * MOON_RADIUS_M / WORLD_WIDTH) / 2
+    x = ((CENTER_LON_E + 180) % 360) * WORLD_WIDTH / 360
+    y = (90 - CENTER_LAT) * WORLD_WIDTH / 360
+    cols = range(int((x - half) // SIDE), int((x + half) // SIDE) + 1)
+    rows = range(int((y - half) // SIDE), int((y + half) // SIDE) + 1)
+    mosaic = Image.new("L", (len(cols) * SIDE, len(rows) * SIDE))
+    for j, row in enumerate(rows):
+        for i, col in enumerate(cols):
+            mosaic.paste(Image.fromarray(check_image((out / f"{row}/{col}.jpg").read_bytes())), (i * SIDE, j * SIDE))
+    x0, y0 = cols.start * SIDE, rows.start * SIDE
+    box = (x - half - x0, y - half - y0, x + half - x0, y + half - y0)
+    region = np.asarray(mosaic.resize((SIZE, SIZE), Image.Resampling.LANCZOS, box=box))
+    saved = np.asarray(Image.open(Path(__file__).resolve().parent.parent / "data" / "regions" / f"{NAME}.png"))
+    same = np.array_equal(region, saved)
+    print("REGION", "PASS: rebuilt pixel for pixel" if same else f"FAIL: {(region != saved).sum()} pixels differ")
+    return same
+
+
 if __name__ == "__main__":
     command = sys.argv[1:]
     try:
@@ -214,7 +263,10 @@ if __name__ == "__main__":
         elif command == ["check"]:
             sys.exit(1 if check(STRIP_ROWS) else 0)
         elif command == ["rest"]:
-            sys.exit("refused: the 45 degree strip test has not passed yet")
+            sys.exit(1 if download(REST_ROWS) else 0)
+        elif command == ["check-all"]:
+            problems = check(BAND_ROWS)
+            sys.exit(0 if rebuild_region() and not problems else 1)
         sys.exit(__doc__)
     except Stop as reason:
         sys.exit(f"STOPPED: {reason}. Run it again later to resume.")
