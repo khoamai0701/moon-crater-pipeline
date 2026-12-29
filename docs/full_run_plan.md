@@ -125,7 +125,7 @@ Fix: cut a wider piece and squeeze it to 640 px. The height does not change.
 
     width to cut = 640 / cos(latitude)
 
-This is in pixels of 100 m. Trek's pixels are about 83 m at the equator, so the cutting code multiplies both width and height by 1.2003 to get Trek pixels. The function itself (`source_width` in `latitude.py`) does not need to know that.
+This is in pixels of 100 m. Trek's pixels are about 83 m at the equator, so the cutting code multiplies both width and height by 1.2007 to get Trek pixels. The function itself (`source_width` in `latitude.py`) does not need to know that.
 
 Checks:
 - 0° gives 640, 60° gives 1280, and +45° and -45° give the same width.
@@ -137,6 +137,7 @@ One correction per tile is off by about 1% at the edge of the owned area in the 
 ## 4. Which tile owns which area
 
 - **Rows:** 85, spaced 320 px (about 1.06°). The top and bottom rows own slightly more, to reach exactly 45°.
+- **Column 0** is centered on the 180° line, so a crater on the line is well inside one tile's own area.
 - **In a row:** tiles are spaced evenly around the Moon, 342 at the equator and 245 in the top row. Total: **26,166 tiles**.
 - **Ownership:** each tile owns an equal slice of longitude around its center. Only the tile that owns a detection's center keeps it.
 - **Where the map's edges meet (180°):** the last tile's neighbor is the first tile. A tile across the edge joins the right end of the map to the left end.
@@ -152,12 +153,34 @@ Checks: a million random points each have exactly one owner, and a tile across t
 
 ## 6. Small test near 45°
 
-Three rows, about 740 tiles, on the Mac: the two northernmost and the southernmost. All cross 180°. It passes if:
-- every tile is done
-- boxes are about as wide as tall
-- there are no duplicates or gaps at row borders or at 180°
-- the `check` command finds no missing or broken Trek pieces
-- positions match craters in the Robbins catalog (a 93 MB download)
+Three rows, 739 tiles, on the Mac: the two northernmost (245 and 249 tiles) and the southernmost (245). All cross 180°.
+
+**Limits, approved on 2026-12-28 before the test was run.** They must not change after results are seen. The results are not used to change the model or the confidence cutoff.
+
+Only craters of 2 to 30 km count. "Catalog" is Robbins 2018, each crater a square box of its diameter. Matching is one to one at IoU 0.5, confidence 0.30.
+
+| Check | Reference | Fails if | Blocks the full run |
+|---|---|---|---|
+| Tiles finished | | fewer than 739 | yes |
+| Missing or broken map pieces | 0 | any | yes |
+| North and south, each: median width / height | 0.998 on validation | outside 0.95 to 1.05 | yes |
+| North and south, each: same crater kept by two tiles | 0% in `region_0N_295E` | more than 1% of kept | yes |
+| North and south, each: seen by 2+ tiles, kept by none | 1.1% in `region_0N_295E` | more than 2.5% of kept | yes |
+| North and south, each: median position error | 0.4 px across, 1.3 px down on validation tiles beyond 35° | more than 2 px either way | yes |
+| North and south, each: catalog craters found | 71% on the same tiles | below 66% | yes |
+| North and south, each: F1 | 0.72 on the same tiles | below 0.67 | yes |
+| 180°: join bug | | any | yes |
+| 180°: catalog craters found | all ordinary areas | more than 15 points lower | no: marked unreliable |
+| 90° W: catalog craters found | all ordinary areas | more than 15 points lower | no: marked unreliable |
+
+- **Areas:** the 180° and 90° W areas reach 32 km on each side of the line. Everything else is ordinary: north is the two top rows, south is the bottom row.
+- **Join bug at 180°**, either of these:
+  1. A crater was kept twice, or seen by two or more tiles and kept by none, although all those tiles put its center in the same tile's area. Then exactly one tile should have kept it. If they put the center on different sides of a tile border, that is the ordinary border disagreement, which happens everywhere. Every case at 180° is listed either way.
+  2. A tile across the join differs by more than 1 gray level from the same tile cut from a map turned by 90°, where the join is not at the edge.
+- **If fewer craters are found at 180° or 90° W but the join is clean**, the area is marked unreliable and the work continues.
+- **For information:** the same scores for longitudes the model never trained on.
+
+**Lighting flips in the strips:** checked on 2026-12-28, none found besides 180° and 90° W. The sun is in the east from 180° to 90° W and in the west elsewhere. A patch smaller than about 3° could have been missed.
 
 The same strips then run first on AWS. The full run starts only if the results match.
 
