@@ -22,11 +22,11 @@ The USGS file is 5,959,263,751 bytes. That is about one byte per pixel for 109,1
 
 | For | Download |
 |---|---|
-| The existing region | 0.31 GB |
-| Three strips near 45° | 0.17 GB |
-| The whole band | 3.0 GB |
+| The existing region | 0.32 GB (done) |
+| Three strips near 45° | not needed: USGS failed |
+| The whole band | not needed: USGS failed |
 
-The tiles add about 5 GB, so about 8 GB in total, or 11 GB with the whole file. The Mac has 114 GB free.
+With Trek instead: about 2.1 GB to download (see the end of part 2) and about 5 GB of tiles. The Mac had 114 GB free on 2026-12-23.
 
 ## 2. USGS compared with NASA Trek
 
@@ -78,6 +78,45 @@ Trek reproduced its known 632.
 
 To repeat: `scripts/compare_sources.py`.
 
+### Trek download plan (strips done, the rest not started)
+
+**Strips: done and checked.** All 4,608 pieces arrived on 2026-12-23, after many dropped connections and retries. The check, repeated on 2026-12-28, found nothing missing, extra or broken.
+
+**The sunlight flips at 180° and at 90° W.** The check's worst edges are there. The pieces are the right ones: four of them, fetched again, equal the server's copies. The map itself changes lighting direction. At 90° W one large crater continues across the line, but each half is lit from the opposite side. The model may find such craters harder, so the test near 45° reports 180° and 90° W separately from ordinary areas.
+
+**Usage rules.** Checked on 2026-12-23:
+- Trek's About page and its tile API page give no speed limit, bulk rule or terms of use, and there is no `robots.txt`. The API page explains how to request tiles directly, without a map program, so scripts are an expected use.
+- NASA's media page says its images are generally not copyrighted and asks for NASA to be credited as the source. Credit: NASA/GSFC/Arizona State University, retrieved from NASA Trek.
+- No published limit is not permission to go fast, so we set our own.
+
+**What to get.** Zoom 8, the same level as the training tiles: 256 x 256 px JPEGs. Eight samples averaged about 32 KB and 0.34 s each.
+
+| Part | Trek rows | Pieces | Size | Time at 3 per second |
+|---|---|---|---|---|
+| 45° test strips | 63 to 67 and 189 to 192 | 4,608 | about 0.15 GB | about 26 min |
+| The rest | 68 to 188 | 61,952 | about 2.0 GB | about 5.7 hours |
+| Total | 63 to 192 | 66,560 | about 2.1 GB | about 6.2 hours |
+
+**Polite speed.** One connection, at most 3 requests per second, with a generic program name and no personal details. Run the long part overnight, with the Mac kept awake.
+
+**Retries.**
+- A timeout, dropped connection or server error (5xx): try 3 more times, after 5 s, 30 s and 2 min.
+- "Too many requests" (429) or "busy" (503): wait as long as the server asks, or 5 min if it does not say, and halve the speed for the rest of the run.
+- "Not allowed" (403): stop at once. Do not work around it.
+- "Not found" (404): record it as missing. Never fill it with black. Trek's documentation says a missing tile means no data, and this map should have none.
+- Ten failed pieces in a row: stop the run.
+
+**Resuming.** Each piece is written to a temporary name, checked, then renamed. So a file with its final name is always complete. Starting again skips pieces that exist, and a list (`manifest.jsonl`) records each piece's size and sha256.
+
+**Strips first.** `download_trek.py strips` gets only the strips. `download_trek.py rest` refuses to start until the test in part 6 has passed, and it also needs Khoa's ok.
+
+**Nothing missing or broken.** Each piece is checked as it arrives: size as announced by the server, a real JPEG that decodes fully, 256 x 256 px, grayscale. A separate `check` command then reads the disk again:
+1. Every expected row and column is there, exactly 4,608 for the strips or 66,560 in total, with no extras.
+2. Every file still decodes and matches its sha256.
+3. All-black, single-color and identical pieces are listed, to be looked at.
+4. Neighboring pieces continue across their shared edge. The worst edges are listed, to be looked at. This catches a piece saved in the wrong place.
+5. After the full download: rebuild `region_0N_295E` from the pieces. It must equal the existing image pixel for pixel.
+
 ## 3. The latitude correction
 
 Every row of the flat map is equally wide, but real circles around the Moon shrink away from the equator. The map stretches craters sideways by 1 / cos(latitude), which is 1.41 at 45°.
@@ -85,6 +124,8 @@ Every row of the flat map is equally wide, but real circles around the Moon shri
 Fix: cut a wider piece and squeeze it to 640 px. The height does not change.
 
     width to cut = 640 / cos(latitude)
+
+This is in pixels of 100 m. Trek's pixels are about 83 m at the equator, so the cutting code multiplies both width and height by 1.2003 to get Trek pixels. The function itself (`source_width` in `latitude.py`) does not need to know that.
 
 Checks:
 - 0° gives 640, 60° gives 1280, and +45° and -45° give the same width.
@@ -115,6 +156,7 @@ Three rows, about 740 tiles, on the Mac: the two northernmost and the southernmo
 - every tile is done
 - boxes are about as wide as tall
 - there are no duplicates or gaps at row borders or at 180°
+- the `check` command finds no missing or broken Trek pieces
 - positions match craters in the Robbins catalog (a 93 MB download)
 
 The same strips then run first on AWS. The full run starts only if the results match.
@@ -137,7 +179,9 @@ Two cautions for reading it:
 
 | Part | Time | Cost |
 |---|---|---|
-| Compare the sources | about 30 min, mostly downloading | free |
+| Compare the sources | done | free |
+| Download the Trek strips | about 26 min | free |
+| Download the rest of Trek | about 5.7 hours, overnight | free |
 | Latitude function, tiles, ownership | writing time | free |
 | Restore and long-list tests | about 15 min | free |
 | 45° strips on the Mac | about 10 min | free |
