@@ -3,8 +3,9 @@
     python scripts/strip_test.py detect   # the live model on the 739 tiles; no database
     python scripts/strip_test.py report   # the checks; exit 1 if one that blocks the full run fails
 
-The limits were committed before any result was seen. Do not tune them, and do not use the
-results to change the model or the confidence cutoff.
+The limits were committed before any result was seen (bfdde39). The rule for a join bug was changed
+afterwards, see the plan. Do not tune the limits, and do not use the results to change the model or
+the confidence cutoff.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from band_tiles import STRIP_ROWS, owner, tile_center, tiles_in_row
+from config import CONFIDENCE_CUTOFF as CUTOFF
 from latitude import PX_PER_DEGREE, TILE, tile_to_map
 
 SHAPE = (0.95, 1.05)
@@ -32,6 +34,7 @@ MIN_FOUND = 0.66
 MIN_F1 = 0.67
 MAX_LINE_DROP = 0.15
 IOU = 0.5
+LOW_CONFIDENCE = 0.05
 SMALLEST, LARGEST = 20, 300  # px, so 2 to 30 km
 LINE_REACH = 320             # px, so 32 km on each side of a line
 LINES = {"180": 180.0, "90 W": -90.0}
@@ -120,12 +123,42 @@ def disagreements(raw: list[Crater]) -> tuple[list[list[Crater]], list[list[Crat
     return twice, none
 
 
-def is_join_bug(case: list[Crater]) -> bool:
-    """False only for the ordinary cause: the tiles place the center on different sides of a border.
+def cause(case: list[Crater], seen_by_owner: list[Crater]) -> str:
+    """Why a crater was kept twice or by none. seen_by_owner: the owner tile's detections from LOW_CONFIDENCE up."""
+    if len({owner(c.lon, c.lat) for c in case}) > 1:
+        return "tile border"           # the tiles put the center on different sides of a border
+    if sum(c.kept for c in case) > 1:
+        return "BUG: two owners"
+    overlap = Pool(seen_by_owner).iou(case[0]) if seen_by_owner else np.zeros(1)
+    same = [seen_by_owner[i] for i in np.flatnonzero(overlap >= IOU)]
+    if not same:
+        return "UNEXPLAINED: the owner saw nothing there"
+    if any(c.confidence >= CUTOFF and SMALLEST <= max(c.w, c.h) <= LARGEST for c in same):
+        return "BUG: the owner saw it well, but it was lost"
+    best = max(same, key=lambda c: c.confidence)
+    if best.confidence < CUTOFF:
+        return f"owner just missed it: confidence {best.confidence:.2f}"
+    return f"owner just missed it: size {max(best.w, best.h) / 10:.2f} km"
 
-    If all sightings agree on the owner, then exactly one tile should have kept the crater.
-    """
-    return len({owner(c.lon, c.lat) for c in case}) == 1
+
+def is_join_bug(why: str) -> bool:
+    """Changed on 2026-12-28, after seeing results. The first rule assumed that the owner always sees the crater."""
+    return why.startswith("BUG")
+
+
+def owner_detections(cases: list[list[Crater]]) -> dict[tuple[int, int], list[Crater]]:
+    """Run the model again, down to LOW_CONFIDENCE, on the tiles that own these craters."""
+    from detection import detect
+    from worker import weights_path
+
+    seen = {}
+    for row, col in sorted({owner(case[0].lon, case[0].lat) for case in cases}):
+        seen[row, col] = []
+        for d in detect(str(TILES / f"r{row:02d}_c{col:03d}.png"), weights_path(), imgsz=TILE, conf=LOW_CONFIDENCE):
+            x1, y1, x2, y2 = d.xyxy
+            lon, lat = tile_to_map((x1 + x2) / 2, (y1 + y2) / 2, *tile_center(row, col))
+            seen[row, col].append(Crater(lon, lat, x2 - x1, y2 - y1, d.confidence, (row, col)))
+    return seen
 
 
 def load_found() -> tuple[list[Crater], int]:
@@ -161,7 +194,8 @@ def detect_all() -> None:
     from worker import find_craters, weights_path
 
     weights, found = weights_path(), {}
-    paths = sorted(TILES.glob("*.png"))
+    # Exact names only: a synced folder can hold copies such as "r00_c000 2.png".
+    paths = [TILES / f"r{row:02d}_c{col:03d}.png" for row in STRIP_ROWS for col in range(tiles_in_row(row))]
     for number, path in enumerate(paths, start=1):
         found[path.stem] = [(d["xyxy"], d["confidence"]) for d in find_craters(path, weights)]
         if number % 200 == 0:
@@ -245,9 +279,11 @@ def report() -> int:
     line(worst <= 1, f"{count} tiles across the join, cut again from a turned map: at most {worst} gray level off")
     cases = [(kind, case) for kind, cs in (("kept twice", twice), ("kept by none", none))
              for case in cs if any(line_distance(c, 180) <= LINE_REACH for c in case)]
-    line(not any(is_join_bug(case) for _, case in cases), f"{len(cases)} disagreements, each shown here:")
-    for kind, case in cases:
-        print(f"    {kind}, {'JOIN BUG' if is_join_bug(case) else 'ordinary tile border'}:")
+    seen = owner_detections([case for _, case in cases])
+    whys = [cause(case, seen[owner(case[0].lon, case[0].lat)]) for _, case in cases]
+    line(not any(map(is_join_bug, whys)), f"join bugs {sum(map(is_join_bug, whys))}; {len(cases)} disagreements, each shown here:")
+    for (kind, case), why in zip(cases, whys):
+        print(f"    {kind}, {why}:")
         for c in case:
             print(f"      tile r{c.tile[0]:02d}_c{c.tile[1]:03d} puts it at {c.lon:.4f}, {c.lat:.4f}, size {max(c.w, c.h) / 10:.1f} km, "
                   f"confidence {c.confidence:.2f}, owner by its center {owner(c.lon, c.lat)}")

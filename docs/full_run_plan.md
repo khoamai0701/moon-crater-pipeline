@@ -1,6 +1,8 @@
 # Step 4 plan: the whole Moon, 45° S to 45° N
 
-Status: **plan agreed on 2026-12-23, before any USGS image was downloaded or compared.** The limits in part 2 were not changed afterwards.
+Status (2026-12-28): **the 45° strip test failed two checks, see part 6. The full run is blocked.**
+
+Plan agreed on 2026-12-23, before any USGS image was downloaded or compared. The limits in part 2 were not changed afterwards.
 
 **USGS failed the comparison (2026-12-23), so the full run uses NASA Trek images.** Results are at the end of part 2.
 
@@ -181,6 +183,40 @@ Only craters of 2 to 30 km count. "Catalog" is Robbins 2018, each crater a squar
 - **For information:** the same scores for longitudes the model never trained on.
 
 **Lighting flips in the strips:** checked on 2026-12-28, none found besides 180° and 90° W. The sun is in the east from 180° to 90° W and in the west elsewhere. A patch smaller than about 3° could have been missed.
+
+### Results (2026-12-28): two blocking checks failed
+
+**The test failed, and the full run is blocked until a replacement for the failed limit is approved.** The limits above are as they were committed in `bfdde39`, before the test.
+
+| Check | North | South | Limit | Verdict |
+|---|---|---|---|---|
+| Tiles finished | 739 of 739 together | | 739 | pass |
+| Missing or broken map pieces | 0 together | | 0 | pass |
+| Median width / height | 0.998 | 0.998 | 0.95 to 1.05 | pass |
+| Kept by two tiles | 0.11% | 0.03% | 1% | pass |
+| **Seen by 2+ tiles, kept by none** | **5.04%** | 0.18% | 2.5% | **fail (north)** |
+| Median position error, across / down | 0.2 / 0.8 px | 0.1 / 1.4 px | 2 px | pass |
+| Catalog craters found | 73.9% | 67.9% | 66% | pass |
+| F1 | 0.752 | 0.735 | 0.67 | pass |
+| **180°: join bug, by the original rule** | **2 craters** | | 0 | **fail** |
+| 180°: craters found, against 71.5% in ordinary areas | 68.8% of 112 together | | 15 points lower | reliable |
+| 90° W: craters found | 68.3% of 60 together | | 15 points lower | reliable |
+
+F1 in the longitudes the model never trained on was 0.72 to 0.77. South says little about "kept by none": with one row, most craters are seen by two tiles at most.
+
+**The join rule was changed after seeing the results.** The original rule assumed that the tile that owns a crater always sees it too. For both craters at 180° the right tile was the owner, but its own measurement fell just short: 1.96 km against the 2 km floor, and confidence 0.29 against the 0.30 cutoff. New rule: it is a join bug if two tiles both own the same spot, or if the owner saw the crater well enough to keep it and it was still lost. By the new rule there are 0 join bugs. All 9 tiles across the join equal the same tiles cut from a turned map. The original result stays recorded as a failure.
+
+**The 2.5% limit was not changed.** It still fails.
+
+**Why north is 5% when the old region was 1.1%:**
+- Both were counted the same way. The strip code gives 1.10% on `region_0N_295E`, the number used as the reference.
+- The old region's tiles were cropped from one resized image, so overlapping tiles have identical pixels. The strip tiles are resized one by one, so their pixels differ slightly.
+- Test: the north strip cut again as one resized image and cropped into tiles, same model and same count. The check fell from **5.04% to 1.19%**. So separate resizing explains almost all of the difference, and the reference was not a fair one.
+- Sharing pixels did not make the results more accurate: F1 0.755 against 0.754. It mostly makes overlapping tiles agree with each other.
+- Every lost crater on the strips has a known cause: the owner just missed it (under 0.30 or under 2 km), or the tiles put its center on different sides of a border. None are unexplained.
+- Of the real catalog craters, 36 of 5,805 in the north (0.62%) and 3 of 3,883 in the south (0.08%) were lost only because no owner kept them.
+
+**An input mistake, fixed before scoring:** the tile folder held 226 extra copies named like `r00_c000 2.png`, byte for byte equal to the originals. The first model run included them. The script now reads only the 739 exact names, and the model was run again.
 
 The same strips then run first on AWS. The full run starts only if the results match.
 

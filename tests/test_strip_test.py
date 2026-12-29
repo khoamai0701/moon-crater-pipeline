@@ -3,7 +3,7 @@ import random
 import scripts.strip_test as st
 from detection_types import Detection
 from matching import match_detections
-from scripts.strip_test import Crater, disagreements, is_join_bug, match, offset
+from scripts.strip_test import Crater, cause, disagreements, is_join_bug, match, offset
 
 LAT = 44.3
 
@@ -32,18 +32,36 @@ def test_a_crater_on_180_seen_by_three_tiles_is_fine():
 
 def test_border_disagreements_are_found_but_are_not_join_bugs():
     border = 180 / 245 - 180  # between tiles 0 and 1
-    raw = [Crater(border - 0.001, LAT, 40, 40, 0.9, (0, 0)), Crater(border + 0.001, LAT, 40, 40, 0.9, (0, 1))]
-    twice, none = disagreements(raw)
-    assert len(twice) == 1 and not none and not is_join_bug(twice[0])
-    raw = [Crater(border + 0.001, LAT, 40, 40, 0.9, (0, 0)), Crater(border - 0.001, LAT, 40, 40, 0.9, (0, 1))]
-    twice, none = disagreements(raw)
-    assert not twice and len(none) == 2 and not is_join_bug(none[0])
+    left, right = border - 0.001, border + 0.001
+    twice, none = disagreements([Crater(left, LAT, 40, 40, 0.9, (0, 0)), Crater(right, LAT, 40, 40, 0.9, (0, 1))])
+    assert len(twice) == 1 and not none and cause(twice[0], []) == "tile border"
+    twice, none = disagreements([Crater(right, LAT, 40, 40, 0.9, (0, 0)), Crater(left, LAT, 40, 40, 0.9, (0, 1))])
+    assert not twice and len(none) == 2 and cause(none[0], []) == "tile border"
 
 
-def test_a_join_bug_is_recognized(monkeypatch):
-    """Take the wrap out of owner(): the crater left of 180 is then kept by nobody."""
-    real = st.owner
-    monkeypatch.setattr(st, "owner", lambda lon, lat: (0, 245) if lon > 179.3 else real(lon, lat))
-    raw = [Crater(179.9, LAT, 40, 40, 0.9, (0, 244)), Crater(179.9, LAT, 40, 40, 0.9, (0, 0))]
+def lost_at_180():
+    """Tiles 244 and 1 see the crater, its owner (tile 0) did not keep it."""
+    raw = [Crater(179.99, LAT, 21, 21, 0.5, (0, 244)), Crater(179.99, LAT, 21, 21, 0.5, (0, 1))]
     twice, none = disagreements(raw)
-    assert none and is_join_bug(none[0])
+    assert not twice and len(none) == 2
+    return none[0]
+
+
+def test_an_owner_that_just_misses_is_not_a_join_bug():
+    for size, confidence in ((21, 0.29), (19.6, 0.7)):
+        why = cause(lost_at_180(), [Crater(179.99, LAT, size, size, confidence, (0, 0))])
+        assert "just missed" in why and not is_join_bug(why)
+
+
+def test_an_owner_that_saw_it_well_is_a_join_bug():
+    assert is_join_bug(cause(lost_at_180(), [Crater(179.99, LAT, 21, 21, 0.5, (0, 0))]))
+
+
+def test_an_owner_that_saw_nothing_is_unexplained():
+    assert cause(lost_at_180(), []).startswith("UNEXPLAINED")
+
+
+def test_two_owners_for_one_spot_is_a_join_bug(monkeypatch):
+    monkeypatch.setattr(Crater, "kept", True)
+    twice, _ = disagreements([Crater(180, LAT, 40, 40, 0.9, (0, 244)), Crater(-180, LAT, 40, 40, 0.9, (0, 0))])
+    assert is_join_bug(cause(twice[0], []))
