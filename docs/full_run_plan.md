@@ -1,6 +1,6 @@
 # Step 4 plan: the whole Moon, 45° S to 45° N
 
-Status (2026-12-29): **the whole Trek map is downloaded and cut into 26,166 tiles, and every check passed (end of part 4).** The 45° strip test failed two checks by its original limits. Both limits were changed afterwards, see part 6. Nothing is uploaded, and the AWS run is not approved yet.
+Status (2026-12-29): **the whole Trek map is downloaded and cut into 26,166 tiles, and every check passed (end of part 4).** The 45° strip test failed two checks by its original limits. Both limits were changed afterwards, see part 6. The tiles are in S3 and checked (2026-12-30). The AWS run is not approved yet.
 
 Plan agreed on 2026-12-23, before any USGS image was downloaded or compared. The limits in part 2 were not changed afterwards.
 
@@ -11,8 +11,8 @@ Times and sizes are estimates unless marked as measured.
 ## Next time
 
 1. **A small backup script:** `scripts/backup_loop.py`, a loop on the database machine. Every 5 minutes it backs up, uploads to S3, and deletes the local copy only after the upload worked. A failure prints a loud error and the loop goes on. Once every tile is finished, it makes one final backup and stops. Not used on AWS yet.
-2. **Upload the tiles to S3** (5.7 GB), then check that S3 holds exactly the 26,166 expected names before any worker starts.
-3. **The real run:** one full run, with no separate strip run first. The first 494 tiles are compared with the Mac results while it runs, see the end of part 6.
+2. **Upload the tiles to S3: done and checked on 2026-12-30.** `scripts/check_s3.py` runs once more before any worker starts.
+3. **The real run:** one full run, with no separate strip run first. The first 494 tiles are compared with the Mac results while it runs, see the end of part 6. The commands are drafted in `docs/aws_plan.md`, parts L and M.
 
 ## Decisions
 
@@ -340,6 +340,6 @@ Two cautions for reading it:
 | Restore and long-list tests | about 15 min | free |
 | 45° strips on the Mac | about 10 min | free |
 | Cut all tiles | done, about 1.5 min | free |
-| Upload 5.7 GB of tiles | depends on the connection | about $0.13, plus $0.13 a month |
+| Upload 5.7 GB of tiles | done, 27 min | about $0.13, plus $0.12 a month |
 | AWS: setup, full run, checks, delete | 1 to 1.5 hours; the run is about 27 min | $0.40 to $0.60 |
 | Crater list, density and catalog maps | about 20 min | free |

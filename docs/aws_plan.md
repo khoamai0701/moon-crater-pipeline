@@ -48,7 +48,7 @@ Costs are estimates from the `us-east-2` prices in AWS's public price list (2026
 | 1 | One machine running Postgres and one worker, the existing 64 region tiles | 64 done, 2,046 raw, 632 merged, boxes within 0.01 px of the local result | under $1 |
 | 2 | Add worker machines, the 450 test tiles | Every tile done exactly once; speed recorded for each number of workers | about $1 |
 | 3 | Terminate a worker machine mid-tile (never the one with Postgres) | Its tile finishes on attempt 2; nothing left `processing` | under $1 |
-| 4 | One high-latitude strip, then all of ±45° | All done, failures explained, backup in S3 | $1 to $4 |
+| 4 | All of ±45°, with the first 494 tiles compared to the Mac while it runs | All done, failures explained, backup in S3 | $1 to $4 |
 
 The largest setup (Postgres and four workers) costs about $0.40 an hour, or $9.50 a day if forgotten.
 
@@ -1010,6 +1010,412 @@ Then test it as in H2, using `output/aws_step3.sql` and `SELECT * FROM kill_test
 
 - Cost: under $0.01.
 - Undo: `aws s3 rm "s3://$BUCKET/backups/step3.sql"; rm output/aws_step3.sql`
+
+## Step 4 commands
+
+**Status: part K is done (2026-12-30). Parts L and M are a draft, and no machine has been started for them.** The plan for this step is in `docs/full_run_plan.md`. Part K uploads the tiles, L prepares the machines, and M is the run.
+
+### Part K: upload the tiles
+
+No machine is needed. The tiles go into their own folder, `full_tiles/`. The older test tiles are in `images/` and `regions/` and are not touched. The queue uses the same names, so the folder name must not change.
+
+**K1. Set the names.** Run A4 (after `aws login --profile moon` if the login has ended), then:
+
+```sh
+export TILES_BUCKET=$BUCKET
+```
+
+- Cost: free. Undo: close the terminal.
+
+**K2. Upload 200 tiles and measure the speed.**
+
+```sh
+time caffeinate -i aws s3 sync ~/moon-data/full_tiles "s3://$BUCKET/full_tiles" --exclude "*" --include "r00_c[01]*.png" --no-progress > /tmp/moon-upload-200.txt
+grep -c "^upload:" /tmp/moon-upload-200.txt    # must print 200
+```
+
+- What: `sync` copies only what is missing in S3. `--exclude "*"` skips everything, then `--include` lets in tiles 0 to 199 of the first row. `caffeinate` keeps the Mac awake.
+- Cost: about $0.001.
+- Undo: `aws s3 rm "s3://$BUCKET/full_tiles" --recursive`
+
+**K3. Upload the rest.**
+
+```sh
+caffeinate -i aws s3 sync ~/moon-data/full_tiles "s3://$BUCKET/full_tiles" --exclude "*" --include "r*_c*.png" --no-progress > /tmp/moon-upload.txt && echo finished
+```
+
+- What: the same, for every tile. The 200 from K2 are skipped.
+- **Safe to stop and run again.** A file appears in S3 only when all of it has arrived, so there are no half tiles. Running it again skips tiles with the same size that are already there. If `finished` is not printed, run it again.
+- Cost: about $0.13 once, plus about $0.12 a month until deleted.
+- Undo: as in K2.
+
+**K4. Check the upload.**
+
+```sh
+.venv/bin/python scripts/check_s3.py    # must end with PASS
+```
+
+- What: S3 must hold exactly the 26,166 expected names, each with the same size as on the Mac. Then 20 random tiles are downloaded to a temporary folder and compared byte for byte.
+- Cost: under $0.01. Undo: nothing to undo; it only reads.
+
+**Part K results (2026-12-30): passed.**
+
+- **Speed:** the first 200 tiles took 15 seconds. The other 25,966 took 27 minutes, in one go and without errors.
+- **Check:** exactly the 26,166 expected names; every size the same, 5,671,948,483 bytes in total; 20 random tiles identical.
+- The older folders still hold the same 450 and 64 test tiles.
+
+### Part L: prepare the real run
+
+**Status: draft. Nothing in parts L and M has been run.** It reuses the setup of steps 2 and 3: one `t3.small` for Postgres, four `c7i-flex.large` workers, and the same Docker image, because the worker code has not changed since it was built.
+
+- **Time:** 1 to 1.5 hours in all. The run itself is about 27 minutes at the speed of step 2.
+- **Cost:** about $0.40 an hour for all five machines, so **$0.40 to $0.60**. Billing starts at L4 and stops at M7.
+- **If everything is forgotten:** the machines shut down after 3 hours, so at most about $1.20. The workers then delete themselves. The database machine only stops, and its disk costs about $1.60 a month.
+- **To stop everything halfway:** the block "If you have to stop halfway" in step 2 deletes all five machines, with the database. Do M6 first if the results matter.
+
+**L1. Set the names.** Run A3, A4 and G1 in **three** Mac terminals, then this in each:
+
+```sh
+mkdir -p /tmp/moon-step4
+with_db() { DATABASE_URL="postgresql://crater:$(aws ssm get-parameter --name /moon/db-password --with-decryption --query Parameter.Value --output text)@127.0.0.1:5434/crater" "$@"; }
+```
+
+- What: terminal 1 will hold the tunnel, terminal 2 runs the steps, and terminal 3 is kept ready for the stop command. `with_db` runs one command with the address of the AWS database. The password is fetched for that command only and is never shown or saved.
+- Cost: free. Undo: close the terminals.
+
+**L2. Write the scripts and upload what the database machine needs.**
+
+```sh
+cat > /tmp/moon-step4/start-db.sh <<'EOF'
+set -e
+export AWS_DEFAULT_REGION=us-east-2
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+dnf install -y -q docker > /dev/null && systemctl enable -q --now docker
+aws s3 sync "s3://moon-craters-$ACCOUNT/db" /opt/moon/db --only-show-errors
+aws s3 sync "s3://moon-craters-$ACCOUNT/step4" /opt/moon/step4 --only-show-errors
+export POSTGRES_PASSWORD=$(aws ssm get-parameter --name /moon/db-password --with-decryption --query Parameter.Value --output text)
+PRIVATE_IP=$(hostname -I | awk '{print $1}')
+docker run -d --name db --restart unless-stopped \
+  -p 127.0.0.1:5433:5432 -p "$PRIVATE_IP:5432:5432" \
+  -e POSTGRES_USER=crater -e POSTGRES_PASSWORD -e POSTGRES_DB=crater \
+  -v pgdata:/var/lib/postgresql/data \
+  -v /opt/moon/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro \
+  -v /opt/moon/db/002_add_offsets.sql:/docker-entrypoint-initdb.d/02-offsets.sql:ro \
+  -v /opt/moon/db/003_add_model_id.sql:/docker-entrypoint-initdb.d/03-model-id.sql:ro \
+  -v /opt/moon/db/004_queue_indexes.sql:/docker-entrypoint-initdb.d/04-queue-indexes.sql:ro \
+  postgres:17 2> /dev/null
+for i in $(seq 60); do docker exec db pg_isready -q -h 127.0.0.1 -U crater && break; sleep 1; done
+docker exec db psql -U crater -d crater -c "SELECT count(*) FROM tiles" -c "SELECT indexname FROM pg_indexes WHERE tablename = 'tiles' ORDER BY 1"
+EOF
+cat > /tmp/moon-step4/start-backups.sh <<'EOF'
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+systemd-run --unit=backup --setenv=HOME=/root --setenv=AWS_DEFAULT_REGION=us-east-2 --setenv=TILES_BUCKET="moon-craters-$ACCOUNT" \
+  python3 /opt/moon/step4/backup_loop.py
+sleep 20
+journalctl -u backup --no-pager -o cat
+EOF
+cat > /tmp/moon-step4/prepare-worker.sh <<'EOF'
+set -e
+export AWS_DEFAULT_REGION=us-east-2
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+REGISTRY=$ACCOUNT.dkr.ecr.us-east-2.amazonaws.com
+dnf install -y -q docker > /dev/null && systemctl enable -q --now docker
+aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY" 2> /dev/null
+docker pull -q "$REGISTRY/moon-worker:step1" > /dev/null && echo "image ready"
+EOF
+cat > /tmp/moon-step4/stop-workers.sh <<'EOF'
+docker kill worker
+EOF
+cat > /tmp/moon-step4/status.sh <<'EOF'
+docker exec db psql -U crater -d crater -c "SELECT status, count(*), max(attempts) AS most_tries FROM tiles GROUP BY 1 ORDER BY 1"
+journalctl -u backup -n 6 --no-pager -o cat
+EOF
+aws s3 sync db "s3://$BUCKET/db" --exclude "*" --include "*.sql"
+aws s3 cp scripts/backup_loop.py "s3://$BUCKET/step4/backup_loop.py"
+```
+
+- What: five short scripts on the Mac, then the database files and the backup loop go to S3. The new part of `start-db.sh` is the line with `004_queue_indexes.sql`. Without it, claiming a tile was too slow in our test.
+- Cost: under $0.01.
+- Undo: `rm -r /tmp/moon-step4; aws s3 rm "s3://$BUCKET/step4" --recursive; aws s3 rm "s3://$BUCKET/db/004_queue_indexes.sql"`
+
+**L3. Let our machines reach the database.** Run G3 again.
+
+- What: the workers may connect to port 5432. Nobody on the internet can.
+- Cost: free. Undo: the `revoke` line in M7.
+
+**L4. Start the five machines. Hourly billing starts here, about $0.40 an hour.** Run G4 again, in terminal 2, then G1 again in terminals 1 and 3 so that they know the machine names.
+
+- What: the same machines as in step 2. All five must say `Online`.
+- Cost: about $0.40 an hour until M7.
+- Undo: M7.
+
+**L5. Start Postgres.**
+
+```sh
+remote /tmp/moon-step4/start-db.sh "$DB_ID"
+```
+
+- What: an empty database. It must show a count of 0, and both `tiles_open` and `tiles_claimed` in the list of indexes.
+- Cost: only machine time. Undo: M7 deletes it.
+
+**L6. Open the tunnel and fill the queue.** Terminal 1, which stays open until M6:
+
+```sh
+aws ssm start-session --target "$DB_ID" --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["5433"],"localPortNumber":["5434"]}'
+```
+
+Terminal 2:
+
+```sh
+with_db .venv/bin/python scripts/enqueue_band.py
+```
+
+- What: adds the 26,166 tiles, 1,000 at a time. It must say `inserted: 26166` and `queue: exactly the 26166 expected tiles`. If the connection drops, run it again: it adds only what is missing.
+- Cost: only machine time. Undo: M7 deletes it.
+
+**L7. Start the backup loop.**
+
+```sh
+remote /tmp/moon-step4/start-backups.sh "$DB_ID"    # must show "backup uploaded"
+```
+
+- What: `systemd-run` keeps the loop running on the database machine after our command ends, and keeps its messages for M4. It starts after the queue is filled. The first backup is made at once, so a problem shows before any work is done.
+- Cost: under $0.01. Undo: `echo 'systemctl stop backup' > /tmp/moon-step4/stop-backups.sh && remote /tmp/moon-step4/stop-backups.sh "$DB_ID"`
+
+**L8. Put Docker and the image on the workers.**
+
+```sh
+remote /tmp/moon-step4/prepare-worker.sh "${WORKERS[@]}"    # four times "image ready"
+```
+
+- What: no worker starts yet.
+- Cost: only machine time. Undo: M7 deletes it.
+
+### Part M: the real run
+
+**M1. Last check, then get the stop command ready.**
+
+```sh
+TILES_BUCKET=$BUCKET .venv/bin/python scripts/check_s3.py    # PASS
+```
+
+In terminal 3, type this but **do not press Enter**:
+
+```sh
+remote /tmp/moon-step4/stop-workers.sh "${WORKERS[@]}"
+```
+
+- What: **this is the stop command.** `docker kill` ends all four workers within seconds. The database, the finished tiles and the backups stay. A tile that was in progress is taken over 5 minutes later, once workers run again.
+- Cost: free. The machines still cost money while the workers are stopped.
+- Undo, to continue the run: `echo 'docker start worker' > /tmp/moon-step4/resume.sh && remote /tmp/moon-step4/resume.sh "${WORKERS[@]}"`
+
+**M2. Start the four workers.**
+
+```sh
+DB_IP=$(aws ec2 describe-instances --instance-ids "$DB_ID" --query "Reservations[0].Instances[0].PrivateIpAddress" --output text)
+{ echo "DB_IP=$DB_IP"; cat <<'EOF'
+export AWS_DEFAULT_REGION=us-east-2
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+PW=$(aws ssm get-parameter --name /moon/db-password --with-decryption --query Parameter.Value --output text)
+export DATABASE_URL="postgresql://crater:$PW@$DB_IP:5432/crater?application_name=worker"
+export TILES_BUCKET="moon-craters-$ACCOUNT"
+docker run -d --name worker -v hf_cache:/root/.cache/huggingface -e DATABASE_URL -e TILES_BUCKET -e AWS_DEFAULT_REGION \
+  "$ACCOUNT.dkr.ecr.us-east-2.amazonaws.com/moon-worker:step1" > /dev/null && echo started
+EOF
+} > /tmp/moon-step4/start-worker.sh
+remote /tmp/moon-step4/start-worker.sh "${WORKERS[@]}"    # four times "started"
+```
+
+- What: the normal worker, unchanged. The run has begun.
+- Cost: only machine time. Undo: the stop command from M1.
+
+**M3. Compare the first 494 tiles, straight away.**
+
+```sh
+while with_db .venv/bin/python scripts/compare_first.py > /tmp/moon-step4/compare.txt; [ $? = 2 ]; do sleep 5; done; tail -3 /tmp/moon-step4/compare.txt
+```
+
+- What: asks again every few seconds until the 494 tiles are finished, about half a minute after the workers begin. Exit code 2 means "not finished yet".
+- `MATCH: let the run continue`: go on to M4.
+- `NO MATCH: STOP THE RUN`: press Enter in terminal 3, then follow M3b.
+- Neither line: the check itself failed, usually because the tunnel closed. Open it again (L6) and repeat this step. The workers do not use the tunnel.
+- Cost: free. Undo: nothing to undo; it only reads.
+
+**M3b. Only if it says NO MATCH.** The aim is to save everything, stop paying, and look for the cause on the Mac, where it is free.
+
+1. **Stop the workers.** Press Enter in terminal 3. Leave the database machine and the backup loop running.
+2. **Change nothing.** Do not restart the workers, run the check again with other limits, or fill the queue again.
+3. **Save the evidence in S3:**
+
+   ```sh
+   cat > /tmp/moon-step4/save-db.sh <<'EOF'
+   export AWS_DEFAULT_REGION=us-east-2
+   ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+   docker exec db pg_dump -U crater -Fc crater > /tmp/db.dump && aws s3 cp /tmp/db.dump "s3://moon-craters-$ACCOUNT/backups/nomatch/db.dump" --only-show-errors && echo saved
+   EOF
+   cat > /tmp/moon-step4/save-worker.sh <<'EOF'
+   export AWS_DEFAULT_REGION=us-east-2
+   ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+   F=/tmp/$(hostname).txt
+   { docker ps -a --format '{{.Names}} {{.Status}}'; docker inspect -f 'image {{.Image}}, container {{.Config.Hostname}}' worker; lscpu | grep 'Model name'; docker logs worker 2>&1; } > "$F"
+   aws s3 cp "$F" "s3://moon-craters-$ACCOUNT/backups/nomatch/$(hostname).txt" --only-show-errors && echo saved
+   EOF
+   remote /tmp/moon-step4/save-db.sh "$DB_ID"                # once "saved"
+   remote /tmp/moon-step4/save-worker.sh "${WORKERS[@]}"     # four times "saved"
+   ```
+
+4. **Copy it to the Mac:**
+
+   ```sh
+   mkdir -p output/nomatch
+   cp /tmp/moon-step4/compare.txt output/nomatch/
+   aws s3 cp "s3://$BUCKET/backups/nomatch/" output/nomatch/ --recursive
+   ls -l output/nomatch    # compare.txt, db.dump, and four worker files; none empty
+   ```
+
+5. **Prove that the saved database is good.** Load it on the Mac and run the same check on it:
+
+   ```sh
+   docker compose up -d --wait db
+   docker compose exec -T db createdb -U crater nomatch
+   docker compose exec -T db pg_restore -U crater --exit-on-error -d nomatch < output/nomatch/db.dump
+   DATABASE_URL="postgresql://crater:crater@127.0.0.1:5433/nomatch" .venv/bin/python scripts/compare_first.py | tail -3
+   ```
+
+   It must say NO MATCH with the same numbers as before. If it does, everything needed is on the Mac.
+6. **Delete the machines (M7).** Only after step 5.
+7. **Find the cause on the Mac,** starting with what `compare.txt` shows:
+
+   | What it lists | Look at first |
+   |---|---|
+   | `the tile is failed` | `last_error` of that tile, and the worker files |
+   | Almost every crater is `WRONG` or `swapped` | another model or other tiles: compare `model_id` with the Mac's, and run `check_s3.py` |
+   | Only some tiles are wrong | whether they all came from one worker (`claimed_by`) |
+   | One or two `WRONG` close to a `swapped` one | the side effect of a swap described in the match rule |
+
+   Then run one of the listed tiles on the Mac in the same Docker image. If it gives the AWS answer, the cause is the software, not the AWS machines.
+8. **Decide, and write it down.** The limits stay as they are. Khoa decides whether to fix something and start a new run, or to continue from the saved database. Either way the result goes into `docs/full_run_plan.md`. Afterwards, `docker compose exec -T db dropdb -U crater nomatch` removes the copy.
+
+- What it costs: steps 1 to 5 take about 10 minutes, so under $0.10. S3 storage is under $0.01.
+- Undo: `aws s3 rm "s3://$BUCKET/backups/nomatch" --recursive; rm -r output/nomatch`
+
+**M4. Watch the run, about 27 minutes.**
+
+```sh
+while true; do date; remote /tmp/moon-step4/status.sh "$DB_ID"; sleep 60; done    # Ctrl+C stops watching, not the run
+```
+
+- What: the number of tiles in each state, and the last backup messages. Look for `BACKUP FAILED`, and for `failed` tiles.
+- Finished when there are 26,166 `done` tiles and the backup says `every tile is finished and backed up`. That can come up to about 5 minutes after the last tile.
+- Cost: only machine time. Undo: nothing to undo.
+
+**M5. Check the result before deleting anything.**
+
+```sh
+cat > /tmp/moon-step4/result.sh <<'EOF'
+docker exec db psql -U crater -d crater \
+  -c "SELECT status, attempts, model_id, count(*), sum(jsonb_array_length(result)) AS raw_detections FROM tiles GROUP BY 1, 2, 3 ORDER BY 1, 2" \
+  -c "SELECT claimed_by, count(*) FROM tiles GROUP BY 1 ORDER BY 1" \
+  -c "SELECT max(finished_at) - min(claimed_at) AS run_time FROM tiles" \
+  -c "SELECT image_path, attempts, last_error FROM tiles WHERE status = 'failed' LIMIT 20"
+EOF
+remote /tmp/moon-step4/result.sh "$DB_ID"
+```
+
+- Pass: 26,166 done, 0 failed, one model id. The raw detections still count a crater once for every tile that saw it, so this is not the headline total. Anything else: M5b.
+- Cost: only machine time. Undo: nothing to undo; it only reads.
+
+**M5b. Only if M5 does not pass.** The table of M5 shows which case it is. Do not delete the machines yet.
+
+| M5 shows | Meaning | Do |
+|---|---|---|
+| Some `pending` or `processing` | the run is not finished | Case A |
+| Some `failed` | the download failed 3 times, another error happened, or 3 workers in a row died on the tile | Case B |
+| All rows together are not 26,166 | the list of tiles is wrong | Case C |
+| More than one model id | some workers used another model | stop and find out why; do not mix the results |
+
+**Case A: not finished.** Wait 6 minutes: a tile whose worker died is taken over after 5. If the numbers still don't move, the workers have stopped, so start them again with the resume command in M1.
+
+**Case B: failed tiles.** A single lost connection does **not** fail a tile. What happens depends on the error:
+
+| Error | What the worker does |
+|---|---|
+| Downloading from S3: no connection, timeout, dropped halfway, S3 busy or broken (status 429 or 500 and up) | 3 tries, 2 seconds apart; `failed` after the third |
+| Downloading from S3: file missing, access denied, login expired or not available | `failed` at once: it is not seen as temporary |
+| After the download: damaged image, model error, full disk | `failed` at once |
+| The connection to the database is lost | the worker stops and the tile stays `processing`; another worker takes it over after 5 minutes (Case A if no worker is left) |
+| The worker or its machine dies | the same; `failed` only after 3 such claims |
+
+A `failed` tile is never claimed again by itself. When S3 refuses connections at once, 3 tries take only about 4 seconds, so an outage of half a minute can fail several tiles on each worker.
+
+1. Save the list of failed tiles, with the reasons. The next step erases the reasons in the database.
+
+   ```sh
+   with_db .venv/bin/python -c "
+   import os, psycopg
+   for row in psycopg.connect(os.environ['DATABASE_URL']).execute(\"SELECT image_path, attempts, claimed_by, last_error FROM tiles WHERE status = 'failed' ORDER BY id\"): print(*row, sep=' | ')" | tee output/step4_failed.txt
+   ```
+
+2. Look at the reasons. **Try again only if there are at most 26 failed tiles (0.1%) and the reasons look temporary,** such as connection errors from S3. With more, or if one worker or one error explains them all, find the cause first. A short S3 outage that is over counts as a cause that was found.
+3. Try them once more:
+
+   ```sh
+   cat > /tmp/moon-step4/retry.sh <<'EOF'
+   docker exec db psql -U crater -d crater -c "UPDATE tiles SET status = 'pending', attempts = 0, claimed_by = NULL, claimed_at = NULL, last_error = NULL, finished_at = NULL WHERE status = 'failed'"
+   EOF
+   echo 'docker start worker' > /tmp/moon-step4/resume.sh
+   remote /tmp/moon-step4/retry.sh "$DB_ID"                  # UPDATE, with the number of failed tiles
+   remote /tmp/moon-step4/start-backups.sh "$DB_ID"          # the backup loop had ended with the run
+   remote /tmp/moon-step4/resume.sh "${WORKERS[@]}"
+   ```
+
+   Finished tiles are not touched. Then do M4 and M5 again. The final backup comes about 5 minutes later.
+4. **If a tile fails again, do not try a third time.** Check that tile on the Mac. If it cannot be fixed, Khoa decides, and the missing tiles are named in the results. A missing tile is never counted as "no craters".
+
+**Case C: not 26,166 rows.** Run L6's `enqueue_band.py` again. It compares the queue with the expected list:
+
+- **Tiles were missing:** it adds only those. Then start the backups and the workers as in Case B, step 3, without `retry.sh`.
+- **Unexpected tiles:** it stops and names one. Nothing should be able to add them, so find out where they came from. Do not delete them by hand.
+
+- Cost: about $0.40 an hour while the machines run. The machines shut down 3 hours after L4, so do M6 first if less than 30 minutes are left.
+- Undo: a retried tile cannot get its old error back, which is why step 1 saves it.
+
+**M6. Bring the last backup to the Mac and test it.**
+
+```sh
+LAST=$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix backups/2 --query "sort_by(Contents, &LastModified)[-1].Key" --output text); echo "$LAST"
+aws s3 cp "s3://$BUCKET/$LAST" output/aws_step4.dump
+docker compose up -d --wait db
+docker compose exec -T db createdb -U crater restore_test
+docker compose exec -T db pg_restore -U crater --exit-on-error -d restore_test < output/aws_step4.dump
+docker compose exec -T db psql -U crater -d restore_test -c "SELECT status, count(*), sum(jsonb_array_length(result)) FROM tiles GROUP BY 1"    # the same numbers as in M5
+docker compose exec -T db dropdb -U crater restore_test
+docker compose stop db
+```
+
+- What: loads the backup into a new, temporary database and drops only that one. The `crater` database is not touched. If `createdb` fails, stop. `backups/2` finds only the backups of this run, whose names start with the year.
+- If the run was stopped early, the newest backup can be up to 5 minutes old. Wait for the next one if the last tiles matter.
+- Cost: under $0.01 for the download.
+- Undo: `rm output/aws_step4.dump`
+
+**M7. Delete all five machines. Hourly billing stops here.** Only after M6 shows the right numbers. Close the tunnel with Ctrl+C, then run H3 and H4.
+
+- What: deletes the machines and their disks, closes the firewall, and proves that nothing is left.
+- Cost: free. Undo: this **cannot be undone**. What remains is the backup in S3 and on the Mac.
+- The tiles stay in S3 for about $0.12 a month, until K2's undo is run.
+
+### How the Mac reaches the database on AWS
+
+`compare_first.py` and `enqueue_band.py` run on the Mac, but the database has no door to the internet. They use a private tunnel, the same one as in steps 1 and 2:
+
+```
+script -> port 5434 on the Mac -> encrypted tunnel (Session Manager) -> database machine, port 5433 -> Postgres
+```
+
+- **Both sides call out.** The Mac and the database machine each connect outward to AWS, which joins the two. Nothing connects in from the internet, so the firewall needs no opening for it.
+- **Three locks:** the AWS login, which is temporary; the tunnel port on the Mac, which only programs on the Mac can use; and the database password, which is fetched when needed.
+- **Not the wrong database:** the Mac's own database is on port 5433 and the tunnel is on 5434. If the tunnel is closed, the script fails instead of reading the wrong one.
+- **If the tunnel drops,** only the script on the Mac stops. The workers reach the database directly inside AWS. Session Manager closes an idle tunnel after about 20 minutes.
 
 ## Shutting down
 
