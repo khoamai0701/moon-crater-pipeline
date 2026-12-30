@@ -296,7 +296,24 @@ Decided on 2026-12-30. It replaces the earlier plan of running the strips on AWS
 - Workers take tiles in the order they were added, so the first 494 are the two northern strip rows (245 and 249 tiles). The Mac results for them exist.
 - As soon as those 494 are finished, compare them with the Mac results while the run continues.
 - **If they don't match, stop the run:** stop the workers, keep the database and its backups, and find the cause first.
-- **Still to decide, before the run:** exactly what counts as a match.
+- The check is `scripts/compare_first.py`. It runs on the Mac and only reads. It does not stop the workers itself.
+
+**What counts as a match, approved on 2026-12-30 before the run.** It must not change after results are seen.
+
+| Difference between the Mac and AWS | Allowed |
+|---|---|
+| Same box | every edge within 0.01 px and the scores within 0.0001 |
+| Swapped box: another box for the same crater | overlap (IoU) above 0.7 and scores within 0.0001; each one is listed, at most 10 in total |
+| Crater on one side only | only if its score is within 0.0001 of the 0.30 cutoff; each one is listed |
+| Anything else, or a tile that failed | no: stop the run |
+
+Where the numbers come from:
+
+- **Step 2** ran 450 tiles on AWS that the Mac had also done. Both found the same 17,886 detections. Scores differed by at most 0.000004, and all edges but one box's by at most 0.001 px.
+- **That one box was 0.67 px off.** The model draws several boxes per crater and keeps the best score. Here the best two were 0.4109983 and 0.4109981, and each computer kept a different one. So 0.01 px alone would have stopped a good run.
+- **The limit of 10 swaps is a judgment.** The 494 tiles have 7 ties as close as 0.000004. A real fault moves far more: shifting every box by 0.05 px gave 31,149 swaps.
+- **Borderline craters:** 8 of the 31,149 Mac detections are within 0.0001 of the cutoff.
+- A swap can also change whether a neighboring box is kept. That counts as a fail, so look at the listed crater first.
 
 ## 7. What to save
 
