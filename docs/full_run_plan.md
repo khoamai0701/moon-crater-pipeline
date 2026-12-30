@@ -174,6 +174,25 @@ Checks: a million random points each have exactly one owner, and a tile across t
 - **Restore test on the Mac:** stop a small run halfway, load its backup into a new database, let the workers finish. The totals must match an uninterrupted run. During the real run, load one backup on the Mac too.
 - **Long-list test:** each claim searches the tile list, which becomes 58 times longer. Try 26,166 fake rows on the Mac and add an index if claims are slow.
 
+### Long-list test (2026-12-29): failed, then passed with two indexes
+
+Four workers, results of a real size, no model: a 243 ms pause stands in for it. The limits were set before the first run and did not change. To repeat: `scripts/long_list_test.py`, and `--without-indexes` for the old version. It uses its own temporary database.
+
+| Before each tile: expire + claim | Limit | Start | Middle | End |
+|---|---|---|---|---|
+| First run, median | 10 ms | **14.2, fail** | **15.7, fail** | **12.7, fail** |
+| First run, 95th percentile | 25 ms | 18.4 | 17.7 | 17.3 |
+| With the indexes, median | 10 ms | 2.6 | 2.8 | 3.1 |
+| With the indexes, 95th percentile | 25 ms | 6.5 | 4.6 | 5.8 |
+
+- **Correct every time:** all 26,166 tiles were claimed and saved exactly once, before and after.
+- **Cause:** without an index, every claim read all rows, and sorted all the waiting ones to take one.
+- **Fix:** `db/004_queue_indexes.sql` adds two small indexes that list only unfinished tiles. The queries did not change. Claims now use `tiles_open`, with no sort and no full read.
+- **Saving a tile** takes 0.1 to 0.4 ms longer, too little to tell from normal variation.
+- **Old index entries** of finished tiles add about 0.1 ms by the end. While a long read such as a backup is open they can't be cleared: 0.9 ms per claim after 100 tiles, 4.4 ms after 13,000. It recovers soon after the read ends.
+- **Add rows in batches.** Adding all 26,166 in one go lost the connection in 20 of 36 tries through Docker on the Mac. Batches of 1,000 worked 36 of 36 times.
+- These times are from the Mac. The database machine on AWS may be slower.
+
 ## 6. Small test near 45°
 
 Three rows, 739 tiles, on the Mac: the two northernmost (245 and 249 tiles) and the southernmost (245). All cross 180°.

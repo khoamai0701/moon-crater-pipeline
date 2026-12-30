@@ -25,7 +25,7 @@ def database():
         try:
             url = f"{SERVER}/{name}"
             with psycopg.connect(url, autocommit=True) as conn:
-                for sql_file in ("schema.sql", "002_add_offsets.sql", "003_add_model_id.sql"):
+                for sql_file in ("schema.sql", "002_add_offsets.sql", "003_add_model_id.sql", "004_queue_indexes.sql"):
                     conn.execute((ROOT / "db" / sql_file).read_text())
             yield url
         finally:
