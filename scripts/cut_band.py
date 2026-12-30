@@ -1,10 +1,19 @@
 """Cut 640 x 640 tiles at 100 m/px from the downloaded Trek pieces, corrected for latitude.
 
-    python scripts/cut_band.py strips    # the three rows near 45 degrees, into ~/moon-data/band_tiles/
+    python scripts/cut_band.py strips          # the three rows near 45 degrees, into ~/moon-data/band_tiles/
+    python scripts/cut_band.py full            # all 85 rows, into ~/moon-data/full_tiles/; run again to resume
+    python scripts/cut_band.py full 10 42      # only these rows, into the same folder
+
+A full-run tile is written under a temporary name and then renamed, so a file with its final name
+is always complete. scripts/check_tiles.py checks the result.
 """
 from __future__ import annotations
 
+import fcntl
+import os
 import sys
+import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from band_tiles import STRIP_ROWS, tile_center, tiles_in_row
+from band_tiles import ROWS, STRIP_ROWS, tile_center, tiles_in_row
 from latitude import PX_PER_DEGREE, TILE, source_width
 from map_data import MAP_DATA
 
@@ -25,6 +34,8 @@ TREK_PER_DEGREE = TREK_WIDTH / 360
 SCALE = TREK_PER_DEGREE / PX_PER_DEGREE  # Trek pixels per 100 m pixel, about 1.2007
 MARGIN = 8                               # extra pixels around the piece, for the resize filter
 OUT = MAP_DATA / "band_tiles"
+FULL = MAP_DATA / "full_tiles"           # apart from the strips, so the two can be compared
+PROCESSES = 6
 
 
 def lines_needed(lat: float) -> tuple[float, int, int]:
@@ -67,19 +78,76 @@ def load_row(row: int) -> tuple[np.ndarray, int]:
     return load_lines(first, end - 1)
 
 
+def tile_name(row: int, col: int) -> str:
+    return f"r{row:02d}_c{col:03d}.png"
+
+
+def save_whole(image: Image.Image, final: Path) -> None:
+    """The final name appears only once the whole file is written."""
+    partial = final.with_name(f".{final.name}.part")
+    try:
+        image.save(partial, format="PNG")
+        partial.replace(final)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def cut_row(row: int, out: Path, parent: int | None = None) -> int:
+    """Cut the tiles of one row that are not there yet. Returns how many."""
+    todo = [col for col in range(tiles_in_row(row)) if not (out / tile_name(row, col)).exists()]
+    if not todo:
+        return 0
+    strip, top_row = load_row(row)
+    for col in todo:
+        if parent is not None and os.getppid() != parent:
+            raise SystemExit("the main program is gone")  # do not keep cutting in the background
+        save_whole(cut(strip, top_row, *tile_center(row, col)), out / tile_name(row, col))
+    return len(todo)
+
+
+def cut_full(rows: list[int], out: Path = FULL, processes: int = PROCESSES) -> int:
+    """Cut these rows, several at a time. Safe to stop and to run again. Returns how many tiles were cut."""
+    out.mkdir(parents=True, exist_ok=True)
+    with open(out.with_name(out.name + ".lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("another cut is running into the same folder") from None
+        for leftover in out.glob(".*.part"):  # from a run that was killed
+            leftover.unlink()
+        started, made = time.monotonic(), 0
+        with ProcessPoolExecutor(processes) as pool:
+            jobs = {pool.submit(cut_row, row, out, os.getpid()): row for row in rows}
+            try:
+                for number, job in enumerate(as_completed(jobs), start=1):
+                    made += job.result()
+                    print(f"{number}/{len(rows)} rows, row {jobs[job]}: {job.result()} new tiles, "
+                          f"{time.monotonic() - started:.0f} s", flush=True)
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)  # do not start the other rows
+                raise
+    total = sum(tiles_in_row(row) for row in rows)
+    print(f"cut {made} tiles, {total - made} were already there, in {out}")
+    return made
+
+
 def main(rows: tuple[int, ...]) -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     total = 0
     for row in rows:
         strip, top_row = load_row(row)
         for col in range(tiles_in_row(row)):
-            cut(strip, top_row, *tile_center(row, col)).save(OUT / f"r{row:02d}_c{col:03d}.png")
+            cut(strip, top_row, *tile_center(row, col)).save(OUT / tile_name(row, col))
         total += tiles_in_row(row)
         print(f"row {row}: {tiles_in_row(row)} tiles", flush=True)
     print(f"saved {total} tiles to {OUT}")
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] != ["strips"]:
+    command = sys.argv[1:]
+    if command == ["strips"]:
+        main(STRIP_ROWS)
+    elif command[:1] == ["full"] and all(r.isdecimal() and int(r) < ROWS for r in command[1:]):
+        cut_full(sorted({int(r) for r in command[1:]}) or list(range(ROWS)))
+    else:
         sys.exit(__doc__)
-    main(STRIP_ROWS)

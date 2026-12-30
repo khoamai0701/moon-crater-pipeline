@@ -1,6 +1,6 @@
 # Step 4 plan: the whole Moon, 45° S to 45° N
 
-Status (2026-12-28): **the 45° strip test failed two checks by its original limits. Both limits were changed afterwards, see part 6.** The rest of the Trek download is approved. AWS is not.
+Status (2026-12-29): **the whole Trek map is downloaded and cut into 26,166 tiles, and every check passed (end of part 4).** The 45° strip test failed two checks by its original limits. Both limits were changed afterwards, see part 6. Nothing is uploaded, and the AWS run is not approved yet.
 
 Plan agreed on 2026-12-23, before any USGS image was downloaded or compared. The limits in part 2 were not changed afterwards.
 
@@ -28,7 +28,7 @@ The USGS file is 5,959,263,751 bytes. That is about one byte per pixel for 109,1
 | Three strips near 45° | not needed: USGS failed |
 | The whole band | not needed: USGS failed |
 
-With Trek instead: about 2.1 GB to download (see the end of part 2) and about 5 GB of tiles. The Mac had 114 GB free on 2026-12-23.
+With Trek instead: about 2.1 GB to download (see the end of part 2) and 5.7 GB of tiles (both measured). The Mac had 114 GB free on 2026-12-23.
 
 ## 2. USGS compared with NASA Trek
 
@@ -80,9 +80,11 @@ Trek reproduced its known 632.
 
 To repeat: `scripts/compare_sources.py`.
 
-### Trek download plan (strips done, the rest not started)
+### Trek download plan (done)
 
 **Strips: done and checked.** All 4,608 pieces arrived on 2026-12-23, after many dropped connections and retries. The check, repeated on 2026-12-28, found nothing missing, extra or broken.
+
+**The rest: done and checked on 2026-12-28.** 61,952 pieces in about 5 hours 50 minutes, none failed. All 66,560 pieces are there, none broken, blank or identical, and `region_0N_295E` rebuilt from them equals the old image pixel for pixel.
 
 **The sunlight flips at 180° and at 90° W.** The check's worst edges are there. The pieces are the right ones: four of them, fetched again, equal the server's copies. The map itself changes lighting direction. At 90° W one large crater continues across the line, but each half is lit from the opposite side. The model may find such craters harder, so the test near 45° reports 180° and 90° W separately from ordinary areas.
 
@@ -148,6 +150,22 @@ One correction per tile is off by about 1% at the edge of the owned area in the 
 - **Where the map's edges meet (180°):** the last tile's neighbor is the first tile. A tile across the edge joins the right end of the map to the left end.
 
 Checks: a million random points each have exactly one owner, and a tile across the edge matches one cut from a shifted copy of the map.
+
+### Results (2026-12-29): all tiles cut, every check passed
+
+`scripts/cut_band.py full` cut the tiles into `~/moon-data/full_tiles` in about a minute and a half. It is safe to stop and run again: a tile gets its final name only when it is complete. `scripts/check_tiles.py` then read every tile again:
+
+| Check | Result |
+|---|---|
+| Tiles there, and open at 640 x 640 | 26,166 of 26,166 |
+| Missing, blank, identical or unfinished tiles, or " 2" copies | 0 |
+| Equal to the tiles of the 45° strip test, pixel for pixel | 739 of 739 |
+| Tiles across 180°, against the same tiles cut from a turned map | 255, all identical |
+| Neighbors line up beside 180° (limit 0.5 px) | worst 0.068 px |
+| Neighbors line up everywhere else (limit 0.5 px) | worst 0.050 px |
+| Total size | 5.67 GB |
+
+**Known limitation: craters right on the 180° and 90° W lines.** The sunlight changes sides there, so the two halves of a small crater on the line are lit from opposite sides. It can look like two shadows side by side, and the model may miss it or count it twice. The tiles are not wrong: in one tile, two such pairs were compared with the Robbins catalog, and each is a single 3 km crater. We do not correct for this. Part 6 scores both lines separately.
 
 ## 5. Backups and restore test
 
@@ -247,11 +265,12 @@ Two cautions for reading it:
 | Part | Time | Cost |
 |---|---|---|
 | Compare the sources | done | free |
-| Download the Trek strips | about 26 min | free |
-| Download the rest of Trek | about 5.7 hours, overnight | free |
+| Download the Trek strips | done | free |
+| Download the rest of Trek | done, 5 h 50 min | free |
 | Latitude function, tiles, ownership | writing time | free |
 | Restore and long-list tests | about 15 min | free |
 | 45° strips on the Mac | about 10 min | free |
-| Cut all tiles and upload 5 GB | 30 to 60 min | about $0.13, plus $0.12 a month |
+| Cut all tiles | done, about 1.5 min | free |
+| Upload 5.7 GB of tiles | depends on the connection | about $0.13, plus $0.13 a month |
 | AWS: setup, strips, full run, checks, delete | 1 to 1.5 hours; the run is about 27 min | $0.40 to $0.60 |
 | Crater list, density and catalog maps | about 20 min | free |

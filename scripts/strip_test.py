@@ -216,7 +216,7 @@ def detect_all() -> None:
     print(f"{len(found)} tiles, {sum(map(len, found.values()))} raw detections")
 
 
-def join_is_exact() -> tuple[int, int]:
+def join_is_exact(rows: tuple[int, ...] = STRIP_ROWS, tiles: Path = TILES) -> tuple[int, int]:
     """Cut every tile that touches 180 again from a map turned by 90 degrees. Returns (tiles, most gray levels off)."""
     from PIL import Image
 
@@ -224,7 +224,7 @@ def join_is_exact() -> tuple[int, int]:
     from latitude import source_width
 
     count, worst = 0, 0
-    for row in STRIP_ROWS:
+    for row in rows:
         strip, top = load_row(row)
         turned = np.roll(strip, TREK_WIDTH // 4, axis=1)
         for col in range(tiles_in_row(row)):
@@ -233,7 +233,7 @@ def join_is_exact() -> tuple[int, int]:
             if abs(lon) + half <= 180:
                 continue
             again = np.asarray(cut(turned, top, (lon + 270) % 360 - 180, lat)).astype(int)
-            saved = np.asarray(Image.open(TILES / f"r{row:02d}_c{col:03d}.png")).astype(int)
+            saved = np.asarray(Image.open(tiles / f"r{row:02d}_c{col:03d}.png")).astype(int)
             count, worst = count + 1, max(worst, int(np.abs(again - saved).max()))
     return count, worst
 
