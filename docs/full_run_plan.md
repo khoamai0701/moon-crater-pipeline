@@ -193,6 +193,25 @@ Four workers, results of a real size, no model: a 243 ms pause stands in for it.
 - **Add rows in batches.** Adding all 26,166 in one go lost the connection in 20 of 36 tries through Docker on the Mac. Batches of 1,000 worked 36 of 36 times.
 - These times are from the Mac. The database machine on AWS may be slower.
 
+### Restore test (2026-12-29): passed
+
+The real worker and model on the 64 region tiles, two workers, in temporary databases on the Mac. The pass list was written down before the run. To repeat: `scripts/restore_test.py`, about 6 minutes.
+
+A backup was taken while both workers were busy. Then the workers were killed and the database was deleted, with 44 tiles done. A new database was loaded from the backup, and new workers finished the run.
+
+| Check | Result |
+|---|---|
+| All tiles finished, none failed | 64 of 64 |
+| Exactly the detections of an uninterrupted run | 64 of 64 |
+| Merged total | 632, as known |
+| Tiles done in the backup, not done again | 34 of 34 |
+| Tiles in progress in the backup | 2, both taken over 300.0 s after their first claim and finished on the second try |
+| Both queue indexes in the restored database | yes |
+
+- **What a crash costs:** the work since the last backup (here 10 tiles, done again), plus up to 5 minutes until tiles that were in progress can be taken over.
+- **Filling the queue again is safe.** Killed after 8 of 27 batches and run again, it gave exactly 26,166 tiles, and finished tiles stay finished (`tests/test_enqueue.py`). But a tile is known only by its `image_path`, so the same tile under another folder name would be added twice.
+- **Backup size, estimated** from the real strip results: about 67 MB for the finished run, 7 to 8 seconds on the Mac.
+
 ## 6. Small test near 45°
 
 Three rows, 739 tiles, on the Mac: the two northernmost (245 and 249 tiles) and the southernmost (245). All cross 180°.
