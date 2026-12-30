@@ -1,6 +1,6 @@
 # Step 4 plan: the whole Moon, 45° S to 45° N
 
-Status (2026-12-29): **the whole Trek map is downloaded and cut into 26,166 tiles, and every check passed (end of part 4).** The 45° strip test failed two checks by its original limits. Both limits were changed afterwards, see part 6. The tiles are in S3 and checked (2026-12-30). The AWS run is not approved yet.
+Status (2026-12-29): **the whole Trek map is downloaded and cut into 26,166 tiles, and every check passed (end of part 4).** The 45° strip test failed two checks by its original limits. Both limits were changed afterwards, see part 6. **The AWS run is done (2026-12-30): 26,166 tiles, none failed.** Its results are not merged or scored yet.
 
 Plan agreed on 2026-12-23, before any USGS image was downloaded or compared. The limits in part 2 were not changed afterwards.
 
@@ -10,9 +10,10 @@ Times and sizes are estimates unless marked as measured.
 
 ## Next time
 
-1. **A small backup script:** `scripts/backup_loop.py`, a loop on the database machine. Every 5 minutes it backs up, uploads to S3, and deletes the local copy only after the upload worked. A failure prints a loud error and the loop goes on. Once every tile is finished, it makes one final backup and stops. Not used on AWS yet.
+1. **A small backup script:** `scripts/backup_loop.py`, a loop on the database machine. Every 5 minutes it backs up, uploads to S3, and deletes the local copy only after the upload worked. A failure prints a loud error and the loop goes on. Once every tile is finished, it makes one final backup and stops. Used in the real run: 8 backups, none failed.
 2. **Upload the tiles to S3: done and checked on 2026-12-30.** `scripts/check_s3.py` runs once more before any worker starts.
-3. **The real run:** one full run, with no separate strip run first. The first 494 tiles are compared with the Mac results while it runs, see the end of part 6. The commands are drafted in `docs/aws_plan.md`, parts L and M.
+3. **The real run: done on 2026-12-30.** One full run, with no separate strip run first. The first 494 tiles matched the Mac, see the end of part 6. Results and commands are in `docs/aws_plan.md`, step 4.
+4. **Next:** merge the 1,590,218 raw detections with the ownership rule, check them against the replacement limits in part 6, and make the crater list and maps in part 7.
 
 ## Decisions
 
@@ -315,6 +316,8 @@ Where the numbers come from:
 - **Borderline craters:** 8 of the 31,149 Mac detections are within 0.0001 of the cutoff.
 - A swap can also change whether a neighboring box is kept. That counts as a fail, so look at the listed crater first.
 
+**Result (2026-12-30): match.** 494 tiles and 31,149 Mac detections: 0 wrong, 0 borderline, 1 swapped. The swap is in `r01_c066`, where the best two boxes for one crater scored 0.389400 and 0.389399. The run continued.
+
 ## 7. What to save
 
 - **Crater list:** latitude, longitude, diameter in km, confidence, tile, model id, and whether the size is reliable (2 km and up).
@@ -341,5 +344,5 @@ Two cautions for reading it:
 | 45° strips on the Mac | about 10 min | free |
 | Cut all tiles | done, about 1.5 min | free |
 | Upload 5.7 GB of tiles | done, 27 min | about $0.13, plus $0.12 a month |
-| AWS: setup, full run, checks, delete | 1 to 1.5 hours; the run is about 27 min | $0.40 to $0.60 |
+| AWS: setup, full run, checks, delete | done, 53 min; the run took 28.5 min | about $0.35 |
 | Crater list, density and catalog maps | about 20 min | free |

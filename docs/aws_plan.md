@@ -1,6 +1,6 @@
 # AWS plan
 
-Status: **steps 1, 2 and 3 passed (2026-12-23), step 4 is next.** No machine is running and the firewall has no open port. The bucket, worker image, password and role are kept. Goal: run the pipeline on several real machines, prove that it survives losing one, then process the whole Moon between 45°S and 45°N.
+Status: **steps 1, 2 and 3 passed (2026-12-23), and the full run of step 4 passed (2026-12-30).** No machine is running and the firewall has no open port. The bucket, worker image, password and role are kept. Goal: run the pipeline on several real machines, prove that it survives losing one, then process the whole Moon between 45°S and 45°N.
 
 ## Decisions (2026-12-22)
 
@@ -1011,9 +1011,32 @@ Then test it as in H2, using `output/aws_step3.sql` and `SELECT * FROM kill_test
 - Cost: under $0.01.
 - Undo: `aws s3 rm "s3://$BUCKET/backups/step3.sql"; rm output/aws_step3.sql`
 
+## Step 4 results (2026-12-30)
+
+**The run passed.** One `t3.small` ran Postgres and four `c7i-flex.large` ran the normal `worker.py`, on all 26,166 tiles from 45° S to 45° N.
+
+| | Result |
+|---|---|
+| Tiles done / failed | 26,166 / 0 |
+| Claims needed | 1 for every tile |
+| Model id | one, `c8a2ed55c87b-i640-c0.3` |
+| Run time, first claim to last save | 28 min 30 s, or 15.3 tiles per second |
+| Tiles per worker | 6,883, 6,737, 6,610 and 5,936 |
+| Raw detections | 1,590,218 |
+
+- **The raw number is not a crater total.** Overlapping tiles count the same crater more than once, and detections under 2 km are included. The headline total comes after removing both.
+- **Run time:** it includes loading the model, unlike step 2. The estimate was about 27 minutes.
+- **First 494 tiles against the Mac: MATCH**, within a minute of the start. Of 31,149 Mac detections, 0 were wrong, 0 borderline and 1 swapped (at most 10 allowed). The swap is in `r01_c066`: two boxes for one crater, with scores of 0.389400 and 0.389399.
+- **Backups:** 8 uploaded, 0 failed, the last one (63 MB) after the last tile was finished.
+- **The backup is good.** The last one was loaded into a temporary database on the Mac before anything was deleted. The totals and a fingerprint of every tile's result, worker and times were the same as on AWS.
+- **For a replay of the run:** every tile has its position, `claimed_by`, `claimed_at` and `finished_at`.
+- **Cost:** the machines ran from 2:19:46 to 3:12:38 PM (53 minutes), about **$0.35**. With uploading the tiles, about $0.50. These are estimates, not from the bill.
+- **Afterwards:** 0 machines, 0 disks and 0 reserved addresses left, and the firewall rule was removed. The tiles, backups and Docker image stay.
+- **Small changes from the commands below:** L6 and L8 ran at the same time, and so did L7 and the check in M1. M4 used a script that looked once a minute and would have stopped at the first problem. M5 and M6 also compared the fingerprint.
+
 ## Step 4 commands
 
-**Status: part K is done (2026-12-30). Parts L and M are a draft, and no machine has been started for them.** The plan for this step is in `docs/full_run_plan.md`. Part K uploads the tiles, L prepares the machines, and M is the run.
+**Status: done on 2026-12-30, results above.** The plan for this step is in `docs/full_run_plan.md`. Part K uploads the tiles, L prepares the machines, and M is the run.
 
 ### Part K: upload the tiles
 
@@ -1066,7 +1089,7 @@ caffeinate -i aws s3 sync ~/moon-data/full_tiles "s3://$BUCKET/full_tiles" --exc
 
 ### Part L: prepare the real run
 
-**Status: draft. Nothing in parts L and M has been run.** It reuses the setup of steps 2 and 3: one `t3.small` for Postgres, four `c7i-flex.large` workers, and the same Docker image, because the worker code has not changed since it was built.
+**Status: parts L and M were run on 2026-12-30.** M3b and M5b were not needed. The run reuses the setup of steps 2 and 3: one `t3.small` for Postgres, four `c7i-flex.large` workers, and the same Docker image, because the worker code has not changed since it was built.
 
 - **Time:** 1 to 1.5 hours in all. The run itself is about 27 minutes at the speed of step 2.
 - **Cost:** about $0.40 an hour for all five machines, so **$0.40 to $0.60**. Billing starts at L4 and stops at M7.
