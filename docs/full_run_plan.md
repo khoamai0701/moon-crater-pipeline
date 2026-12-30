@@ -14,7 +14,7 @@ Times and sizes are estimates unless marked as measured.
 2. **Upload the tiles to S3: done and checked on 2026-12-30.** `scripts/check_s3.py` runs once more before any worker starts.
 3. **The real run: done on 2026-12-30.** One full run, with no separate strip run first. The first 494 tiles matched the Mac, see the end of part 6. Results and commands are in `docs/aws_plan.md`, step 4.
 4. **Remove the duplicates and check the limits: done on 2026-12-30.** Everything passed, with weak spots, see the end of part 6.
-5. **Next:** look at the 79 places where the owner saw nothing, then make the crater list and maps in part 7.
+5. **Next:** review the sheet of 79 places where the owner had no matching box, then make the crater list and maps in part 7.
 
 ## Decisions
 
@@ -370,7 +370,7 @@ Longitudes the model never trained on:
 - **The old 2.5% limit would have failed.** Seen by 2+ tiles but kept by none: 8.71% of kept in the north and 9.51% in the south. That limit was replaced before this run. By the new one, 3,919 catalog craters were lost this way, and the shares are higher than the 1.2% expected.
 - **90° W finds 13.0 points fewer craters** than ordinary areas, close to the limit of 15. Say so wherever the map is shown.
 - **Two of the four untrained areas are weaker,** both in the west. The cause is not known.
-- **In 79 places the owner saw nothing,** even at 0.05 confidence, although two or more other tiles saw a crater. This is not a failure by the rule, but each one is to be looked at.
+- **In 79 places the owner had no matching box,** even at 0.05 confidence, although another tile found a crater there. This is not a failure by the rule. The script's label "saw nothing" is too strong: in 68 of them the owner had a box that overlaps the other tile's by 0.3 to 0.5, just short of the 0.5 that counts as the same crater. In 11 the overlap was smaller, or there was no box. 34 of the 79 match a catalog crater. All 79 were put on one sheet of pictures for review; a first look showed no pattern that points to a bug.
 
 ## 7. What to save
 
