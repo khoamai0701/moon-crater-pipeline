@@ -1,6 +1,6 @@
 # Step 4 plan: the whole Moon, 45° S to 45° N
 
-Status (2026-12-29): **the whole Trek map is downloaded and cut into 26,166 tiles, and every check passed (end of part 4).** The 45° strip test failed two checks by its original limits. Both limits were changed afterwards, see part 6. **The AWS run is done (2026-12-30): 26,166 tiles, none failed.** Its results are not merged or scored yet.
+Status (2026-12-29): **the whole Trek map is downloaded and cut into 26,166 tiles, and every check passed (end of part 4).** The 45° strip test failed two checks by its original limits. Both limits were changed afterwards, see part 6. **The AWS run is done (2026-12-30): 26,166 tiles, none failed. Its results passed every limit in part 6: 248,660 crater detections of 2 km and up.**
 
 Plan agreed on 2026-12-23, before any USGS image was downloaded or compared. The limits in part 2 were not changed afterwards.
 
@@ -13,7 +13,8 @@ Times and sizes are estimates unless marked as measured.
 1. **A small backup script:** `scripts/backup_loop.py`, a loop on the database machine. Every 5 minutes it backs up, uploads to S3, and deletes the local copy only after the upload worked. A failure prints a loud error and the loop goes on. Once every tile is finished, it makes one final backup and stops. Used in the real run: 8 backups, none failed.
 2. **Upload the tiles to S3: done and checked on 2026-12-30.** `scripts/check_s3.py` runs once more before any worker starts.
 3. **The real run: done on 2026-12-30.** One full run, with no separate strip run first. The first 494 tiles matched the Mac, see the end of part 6. Results and commands are in `docs/aws_plan.md`, step 4.
-4. **Next:** merge the 1,590,218 raw detections with the ownership rule, check them against the replacement limits in part 6, and make the crater list and maps in part 7.
+4. **Remove the duplicates and check the limits: done on 2026-12-30.** Everything passed, with weak spots, see the end of part 6.
+5. **Next:** look at the 79 places where the owner saw nothing, then make the crater list and maps in part 7.
 
 ## Decisions
 
@@ -317,6 +318,59 @@ Where the numbers come from:
 - A swap can also change whether a neighboring box is kept. That counts as a fail, so look at the listed crater first.
 
 **Result (2026-12-30): match.** 494 tiles and 31,149 Mac detections: 0 wrong, 0 borderline, 1 swapped. The swap is in `r01_c066`, where the best two boxes for one crater scored 0.389400 and 0.389399. The run continued.
+
+### Scoring the full run
+
+**What a failed limit means, agreed on 2026-12-30 before anything was scored.** The limits were written to block the full run, but the run is already done. So if a blocking limit fails:
+
+- It is recorded plainly as **failed**, and no limit is changed.
+- The headline total and the web page **wait** until the cause is known.
+- Khoa decides what happens next. The AWS backup is kept unchanged.
+
+**How the limits apply to all 26,166 tiles:**
+
+- The same limits, with the two replacements above. The old 2.5% limit is only shown for information.
+- North and south of the equator are scored separately, without the areas at 180° and 90° W.
+- Found craters at 180° or 90° W more than 15 points lower: marked unreliable, as before.
+- The scoring script is a faster version of `scripts/strip_test.py`. It must first give exactly the old results on the 739 strip tiles. If it does not, stop.
+
+### Results of the full run (2026-12-30): every limit passed
+
+`scripts/score_full.py` gave exactly the old results on the 739 strip tiles first. No limit was changed after seeing these results.
+
+| Limit | North | South | Allowed | Verdict |
+|---|---|---|---|---|
+| Tiles finished | 26,166 together | | 26,166 | pass |
+| Missing or broken map pieces | 0 together | | 0 | pass |
+| Median width / height | 0.999 | 0.999 | 0.95 to 1.05 | pass |
+| Kept by two tiles | 0.07% | 0.07% | 1% | pass |
+| The owner saw it well, but it was lost | 0 together | | 0 | pass |
+| Catalog craters lost because no owner kept them | 1.32% | 1.51% | 2% | pass |
+| Median position error, across / down | 0.2 / 0.6 px | 0.2 / 0.6 px | 2 px | pass |
+| Catalog craters found | 72.6% of 123,040 | 70.6% of 148,546 | 66% | pass |
+| F1 | 0.757 | 0.746 | 0.67 | pass |
+| 180°: join bugs; tiles equal to a turned map | 0; 255 of 255 together | | 0 bugs | pass |
+| 180°: found, against 71.5% in ordinary areas | 69.4% of 2,592 together | | 15 points lower | reliable |
+| 90° W: found | 58.5% of 1,185 together | | 15 points lower | reliable, but close: 13.0 lower |
+
+**Headline total: 248,660 crater detections of 2 km and up.** Another 137,397 smaller ones are saved, marked unreliable. They are detections, not confirmed craters: about 79% of those from 2 to 30 km match a catalog crater.
+
+Longitudes the model never trained on:
+
+| Longitudes | Catalog craters found | F1 |
+|---|---|---|
+| 40 to 70° E (validation) | 73.8% | 0.751 |
+| 100 to 130° E (test) | 71.2% | 0.758 |
+| 110 to 140° W (validation) | 63.8% | 0.708 |
+| 50 to 80° W (test) | 64.1% | 0.706 |
+| All others | 72.6% | 0.757 |
+
+**Weak spots:**
+
+- **The old 2.5% limit would have failed.** Seen by 2+ tiles but kept by none: 8.71% of kept in the north and 9.51% in the south. That limit was replaced before this run. By the new one, 3,919 catalog craters were lost this way, and the shares are higher than the 1.2% expected.
+- **90° W finds 13.0 points fewer craters** than ordinary areas, close to the limit of 15. Say so wherever the map is shown.
+- **Two of the four untrained areas are weaker,** both in the west. The cause is not known.
+- **In 79 places the owner saw nothing,** even at 0.05 confidence, although two or more other tiles saw a crater. This is not a failure by the rule, but each one is to be looked at.
 
 ## 7. What to save
 

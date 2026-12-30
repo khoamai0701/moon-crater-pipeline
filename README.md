@@ -91,6 +91,17 @@ Worker-4 took the tile over 5 minutes 3 seconds after worker-1 had claimed it: t
 
 On 2026-12-30 four workers processed all 26,166 tiles of this band in 28 minutes 30 seconds, for about $0.35 of machine time (an estimate). No tile failed and none was processed twice. The first 494 tiles were compared with the same tiles run on a Mac while the run was going: of 31,149 detections, one box differed, a near-tie between two boxes for the same crater.
 
+After removing duplicates there are **248,660 crater detections of 2 km and up**. Another 137,397 smaller ones are saved but unreliable. These are detections, not confirmed craters. Against the Robbins catalog, for sizes from 2 to 30 km:
+
+| | North | South |
+|---|---|---|
+| Catalog craters found | 72.6% | 70.6% |
+| Detections that match a catalog crater | 79.1% | 79.1% |
+| F1 | 0.757 | 0.746 |
+| Kept twice | 0.07% | 0.07% |
+
+The model was trained on labels from the same catalog, for most longitudes. The limits, set before scoring, and all results are in [docs/full_run_plan.md](docs/full_run_plan.md).
+
 The commands, scripts and full results are in [docs/aws_plan.md](docs/aws_plan.md).
 
 ## Design choices
@@ -113,7 +124,9 @@ It is simpler: there is no overlap threshold to choose and no comparing of boxes
 - **Weaker on large craters:** on the test set, recall for craters 160 px and larger is 0.689, against 0.734 overall, and several large worn craters have no box in the image above. The dataset has no labels above 300 px (30 km).
 - **Single point of failure:** the Postgres database. Workers recover from crashes; the database does not.
 - **More workers on one laptop were slower:** four containers took 93 s for 450 tiles, against 45 s for one worker run directly. I haven't found the cause; they share the same CPU cores, and Docker on a Mac adds overhead. On separate machines, more workers were faster.
-- **The full run is not scored yet:** its 1,590,218 raw detections still count a crater once for every tile that saw it, and include unreliable ones under 2 km. It is not a crater total.
+- **Weaker near 90° W:** the sunlight in the map changes sides there. 58.5% of catalog craters are found, against 71.5% in ordinary areas.
+- **Uneven where the model never trained:** 73.8% and 71.2% of catalog craters found in two eastern areas, but 63.8% and 64.1% in two western ones. I don't know why yet.
+- **Some craters are lost between tiles:** 1.4% of the catalog craters were seen by a tile, but not kept by the tile that owns the spot.
 - **The gate is only partly checked in CI:** CI has no GPU, no weights and no validation images. It runs the gate's decision and the real bootstrap on committed per-tile counts from the real runs, and it checks `model.json` and the hash check. Whether the live weights really score what `model.json` says needs the weights and the validation tiles, so that runs on my Mac. A `--verify-live` mode that re-scores the live model is not written yet.
 - **Old results have no model id:** the 514 tiles finished before `model_id` existed have it as NULL.
 - **Only downloads are retried:** a download from S3 that fails for a temporary reason, such as a lost connection, gets 3 tries. Any other error marks the tile `failed` immediately.
