@@ -10,11 +10,9 @@ Times and sizes are estimates unless marked as measured.
 
 ## Next time
 
-1. **A small backup script.** Just a loop on the database machine: back up every 5 minutes, upload the backup to S3, and print a loud error if anything fails.
+1. **A small backup script:** `scripts/backup_loop.py`, a loop on the database machine. Every 5 minutes it backs up, uploads to S3, and deletes the local copy only after the upload worked. A failure prints a loud error and the loop goes on. Once every tile is finished, it makes one final backup and stops. Not used on AWS yet.
 2. **Upload the tiles to S3** (5.7 GB), then check that S3 holds exactly the 26,166 expected names before any worker starts.
-3. **The real run.** Part 6 says the 45° strips go first; see the open question.
-
-**Open question: do we still need a separate strip run on AWS first?** The alternative is one full run, then comparing its 739 strip tiles with the Mac results. Not decided, and nothing is built for it. `scripts/enqueue_band.py` always adds all 26,166 tiles, so a separate strip run would need its own way to add only those rows.
+3. **The real run:** one full run, with no separate strip run first. The first 494 tiles are compared with the Mac results while it runs, see the end of part 6.
 
 ## Decisions
 
@@ -291,7 +289,14 @@ The strips can't test this fairly, because the cap was chosen after seeing them 
 
 **An input mistake, fixed before scoring:** the tile folder held 226 extra copies named like `r00_c000 2.png`, byte for byte equal to the originals. The first model run included them. The script now reads only the 739 exact names, and the model was run again.
 
-The same strips then run first on AWS. The full run starts only if the results match.
+### On AWS: one full run, compared while it runs
+
+Decided on 2026-12-30. It replaces the earlier plan of running the strips on AWS first.
+
+- Workers take tiles in the order they were added, so the first 494 are the two northern strip rows (245 and 249 tiles). The Mac results for them exist.
+- As soon as those 494 are finished, compare them with the Mac results while the run continues.
+- **If they don't match, stop the run:** stop the workers, keep the database and its backups, and find the cause first.
+- **Still to decide, before the run:** exactly what counts as a match.
 
 ## 7. What to save
 
@@ -319,5 +324,5 @@ Two cautions for reading it:
 | 45° strips on the Mac | about 10 min | free |
 | Cut all tiles | done, about 1.5 min | free |
 | Upload 5.7 GB of tiles | depends on the connection | about $0.13, plus $0.13 a month |
-| AWS: setup, strips, full run, checks, delete | 1 to 1.5 hours; the run is about 27 min | $0.40 to $0.60 |
+| AWS: setup, full run, checks, delete | 1 to 1.5 hours; the run is about 27 min | $0.40 to $0.60 |
 | Crater list, density and catalog maps | about 20 min | free |
