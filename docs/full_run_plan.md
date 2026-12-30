@@ -8,6 +8,14 @@ Plan agreed on 2026-12-23, before any USGS image was downloaded or compared. The
 
 Times and sizes are estimates unless marked as measured.
 
+## Next time
+
+1. **A small backup script.** Just a loop on the database machine: back up every 5 minutes, upload the backup to S3, and print a loud error if anything fails.
+2. **Upload the tiles to S3** (5.7 GB), then check that S3 holds exactly the 26,166 expected names before any worker starts.
+3. **The real run.** Part 6 says the 45° strips go first; see the open question.
+
+**Open question: do we still need a separate strip run on AWS first?** The alternative is one full run, then comparing its 739 strip tiles with the Mac results. Not decided, and nothing is built for it. `scripts/enqueue_band.py` always adds all 26,166 tiles, so a separate strip run would need its own way to add only those rows.
+
 ## Decisions
 
 - The four limits in part 2 are fixed.
@@ -210,6 +218,7 @@ A backup was taken while both workers were busy. Then the workers were killed an
 
 - **What a crash costs:** the work since the last backup (here 10 tiles, done again), plus up to 5 minutes until tiles that were in progress can be taken over.
 - **Filling the queue again is safe.** Killed after 8 of 27 batches and run again, it gave exactly 26,166 tiles, and finished tiles stay finished (`tests/test_enqueue.py`). But a tile is known only by its `image_path`, so the same tile under another folder name would be added twice.
+- **`scripts/enqueue_band.py` fills the queue for the full run.** It always uses the folder name `full_tiles`, adds 1,000 tiles at a time, and refuses a queue that holds other tiles. It checks that the files, and afterwards the queue, are exactly the 26,166 expected names.
 - **Backup size, estimated** from the real strip results: about 67 MB for the finished run, 7 to 8 seconds on the Mac.
 
 ## 6. Small test near 45°
