@@ -372,19 +372,72 @@ Longitudes the model never trained on:
 - **Two of the four untrained areas are weaker,** both in the west. The cause is not known.
 - **In 79 places the owner had no matching box,** even at 0.05 confidence, although another tile found a crater there. This is not a failure by the rule. The script's label "saw nothing" is too strong: in 68 of them the owner had a box that overlaps the other tile's by 0.3 to 0.5, just short of the 0.5 that counts as the same crater. In 11 the overlap was smaller, or there was no box. 34 of the 79 match a catalog crater. All 79 were put on one sheet of pictures for review; a first look showed no pattern that points to a bug.
 
-## 7. What to save
+## 7. Crater list, density maps and web page
 
-- **Crater list:** latitude, longitude, diameter in km, confidence, tile, model id, and whether the size is reliable (2 km and up).
-- **Headline total:** only craters of 2 km and up.
-- **Density table:** detections per 1,000 km² in 5° squares, using each square's true area. 2° squares only for the picture.
-- **Run record:** image source, model, date, times, cost.
-- **Web copy:** a compact crater list of a few MB that GitHub Pages can serve.
+Agreed on 2026-12-30, before any density was calculated.
 
-**Comparison with the Robbins catalog, after the full run.** Make the same 5° density map from the catalog, with the same area and the same 2 to 30 km sizes. Show three maps: ours, the catalog, and the difference. Density alone can hide misses, because false detections can make up for them. So also show, per square, the share of catalog craters that a detection matches. That share shows where the model misses more.
+### A. Crater list and density maps
 
-Two cautions for reading it:
-- The model was trained on catalog labels from most longitudes, so it may look better there than in the bands it never saw. Show the test longitudes separately.
+| File | Contents | Where |
+|---|---|---|
+| Full crater list | 386,057 detections: latitude, longitude, diameter in km, confidence, tile, model id, and whether it is reliable (2 km and up). 248,660 are, 137,397 are not | GitHub Release |
+| Density table | one row per 5° square, 1,296 in all | repo |
+| Web copy | the 248,660 of 2 km and up, 6 bytes each, about 1.5 MB | repo |
+| Run record | image source, model, date, times, cost | `docs/aws_plan.md`, step 4 results |
+
+**Density** is detections per 1,000 km², using each square's true area. A 5° square covers about 22,960 km² at the equator, but only about 16,940 km² at 40 to 45°. All areas together must equal the whole band, about 26,822,000 km². Khoa writes the area function.
+
+**Comparison with the Robbins catalog.** The same squares, the same areas and only 2 to 30 km for both. Three maps: ours, the catalog, and the difference. Density alone can hide misses, because false detections can make up for them. So each square also gets the share of its catalog craters that a detection matches.
+
+**Known before the limits were set:** ordinary areas have about 0.90 detections per catalog crater, and the scores in part 6. The pattern across the squares had not been seen.
+
+**What counts as a bad match, approved on 2026-12-30.** The limits are judgments, and must not change after results are seen.
+
+| Check | Bad match if |
+|---|---|
+| Rank correlation between the two density maps (1 means the squares are in the same order) | below 0.90 |
+| Squares with fewer than 0.60 or more than 1.20 detections per catalog crater, which is a third away from 0.90 | more than 5% of squares |
+| Squares where less than half of the catalog craters are found | more than 5% of squares |
+
+- Only squares with at least 50 catalog craters are judged. The others are listed.
+- Every bad square is listed. Three or more that touch are looked at, even if the limit passes.
+- **If one fails:** it is recorded as failed, no limit changes, the web page waits, and Khoa decides.
+
+**The files must add up to 248,660:**
+
+1. The full list has exactly 248,660 reliable and 137,397 unreliable rows, and no detection twice.
+2. The counts in the density table add up to 248,660.
+3. The web copy, read back, has the same total and the same count in every square. Positions are rounded down to 0.01° (at most 300 m), which never moves a crater across a 5° line.
+4. The page counts what it loaded, and shows an error if the number is wrong.
+
+Two cautions for reading the maps:
+
+- The model was trained on catalog labels from most longitudes, so agreement with the catalog is not independent proof. Show the longitudes it never saw separately.
 - Our craters are detections, not confirmed craters.
+
+### B. The web page, first version
+
+One static page on GitHub Pages, fast, and usable on a phone. The replay of the AWS run comes in a second version.
+
+- **Opening view:** the density heat map from 45° S to 45° N over a faint picture of the Moon, with the near side in the middle, a legend with numbers, and the landing sites of Apollo 11, 12, 14, 15, 16 and 17. Their coordinates are checked against NASA's.
+- **Tapping a square** shows its density and the share of catalog craters found.
+- **"Show craters"** draws circles at true size. Zoomed out it shows only the large ones and says "showing X of 248,660"; more appear when zooming in.
+- **On a phone** the map has a fixed height, and you swipe sideways.
+
+**Top of the page:** "A map of 248,660 crater detections, made by running a detection model over NASA images of the Moon from 45°S to 45°N."
+
+**Right below the map, always visible:**
+
+- "These are detections, not confirmed craters. From 2 to 30 km, about 79% match a crater in the published Robbins catalog, and the model misses about 3 in 10 of the catalog's craters. It was trained on labels from that same catalog."
+- "Fewer craters are found near 90° W: 58.5% of the catalog's, against 71.5% elsewhere. The sunlight in the images changes direction there. It is not a real gap."
+
+**The 90° W line** gets a dashed line and a striped band, 64 km wide, in both views. The weak strip is much narrower than a 5° square, so the heat map alone would hide it, while the crater view could make it look like a real gap. The numbers stay as measured.
+
+**Sizes, estimated:** page, code and map library 0.1 MB, Moon picture 0.25 MB, density table 0.06 MB. The target is under 0.5 MB before anything appears. The 1.5 MB of craters load only when the button is pressed.
+
+**Tools:** Python makes the files. The page is plain HTML and JavaScript with a copy of Leaflet, a small map library, so there is no build step. It is served from `docs/`. Rejected: a 3D globe, which is heavier, harder to use on a phone, and hides half the Moon.
+
+**If time gets short, cut in this order:** the finer 2° picture, tapping a square, "show craters" (then link to the full list instead). Never cut: the true areas, the limits, the checks that the files add up, the faint Moon picture, the 90° W mark and the notes below the map.
 
 ## 8. Time and cost
 
